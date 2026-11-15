@@ -314,6 +314,59 @@ fn undo_changes(state: State<AppState>, token: u64) -> Result<(), String> {
 
 // ---------- sync ----------
 
+/// The Agents screen's edits: set up, change, remove, notes, cap, run now.
+#[tauri::command]
+fn agent_command(app: AppHandle, state: State<AppState>, cmd: String, args: Value) -> Result<Value, String> {
+    if !commands::AGENT_COMMANDS.contains(&cmd.as_str()) {
+        return Err(format!("Unknown agent command \"{cmd}\"."));
+    }
+    let out = commands::agent_command(&state.store, &cmd, &args, "desktop")?;
+    app.state::<Syncer>().trigger();
+    Ok(out)
+}
+
+/// Send the agents' API key to the server, which hands it to the runner once.
+/// It's also kept in this computer's credential store, never in a file.
+#[tauri::command]
+async fn agents_set_key(key: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (server, skey) = settings::sync_config().ok_or("Set up sync first: the agents run on the server.")?;
+        let k = key.trim().to_string();
+        let r = sync::http::post(&server, &skey, "/api/agents/api-key", &json!({ "key": k }))?;
+        settings::set_agents_key(&k)?;
+        Ok(r)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn agents_clear_key() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (server, skey) = settings::sync_config().ok_or("Set up sync first.")?;
+        let r = sync::http::post(&server, &skey, "/api/agents/api-key", &json!({ "clear": true }))?;
+        settings::clear_agents_key()?;
+        Ok(r)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Whether the runner is reachable and has its key.
+#[tauri::command]
+async fn runner_status() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some((server, skey)) = settings::sync_config() else {
+            return Ok(json!({"syncOff": true, "keyHere": settings::has_agents_key()}));
+        };
+        let mut r = sync::http::post(&server, &skey, "/api/agents/status", &json!({}))?;
+        r["keyHere"] = json!(settings::has_agents_key());
+        Ok(r)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn sync_status(state: State<AppState>) -> Value {
     syncer::status(&state.store)
@@ -460,7 +513,8 @@ pub fn run() {
             app_info, load_board, save_item, move_item, delete_item, answer_question, decide_approval, start_empty, find_seed, import_file, export_board, reveal_data,
             get_settings, set_settings, set_api_key, clear_api_key, pick_agent, test_agent, agent_status, agent_sign_in, connect_agent,
             assistant_send, assistant_stop, assistant_reset, apply_changes, undo_changes,
-            sync_status, sync_now, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys
+            sync_status, sync_now, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys,
+            agent_command, agents_set_key, agents_clear_key, runner_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running Production Board");

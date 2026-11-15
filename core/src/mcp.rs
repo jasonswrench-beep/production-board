@@ -5,7 +5,7 @@
 //!   production-board.exe --mcp --data-dir <folder>  use another board folder
 
 use crate::store::Store;
-use crate::tools::{tool_defs, Ctx, READ_TOOLS};
+use crate::tools::{tool_defs, Ctx};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -88,8 +88,8 @@ pub fn handle(ctx: &mut Ctx, msg: &Value, staged: bool) -> Option<Value> {
         }
         "ping" => ok(&id, json!({})),
         "tools/list" => {
-            let read_only = ctx.scope.read_only;
-            let tools: Vec<Value> = tool_defs(staged).into_iter().filter(|t| !read_only || READ_TOOLS.contains(&t.name)).map(|t| json!({"name": t.name, "description": t.description, "inputSchema": t.schema})).collect();
+            let scope = ctx.scope.clone();
+            let tools: Vec<Value> = tool_defs(staged).into_iter().filter(|t| scope.offers(t.name)).map(|t| json!({"name": t.name, "description": t.description, "inputSchema": t.schema})).collect();
             ok(&id, json!({"tools": tools}))
         }
         "tools/call" => {

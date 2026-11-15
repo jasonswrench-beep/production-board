@@ -61,6 +61,30 @@ When a work session or an agent needs a decision, it posts the question to the b
 - On the web board, answering and approving need a sign-in from the last 12 hours; an older sign-in is asked for the password again first.
 - The board only records answers and decisions. It never carries out an approved action itself.
 
+### Helper agents
+
+Helper agents do routine board work on a schedule, or when you ask, without the home PC being on. They run on the server, in a small program of their own (the agent runner) beside the board, using an AI provider's agent kit and an API key billed by use. Open them with **Agents** in the header.
+
+Each agent has:
+
+- a name, its instructions in plain words, and a schedule (days and a time, Eastern), or none;
+- the tracks it can see, the board tools it may use, and optionally the only cards it may change;
+- a model, a most-turns limit, a spending limit per run and a monthly cap of its own;
+- a memory: short notes it keeps for its next run, which you can read, add to and remove.
+
+What keeps an agent in its lane, in code rather than in its instructions:
+
+- It reaches the board only through its own access key, made by the server for that agent alone. The key covers only its tracks, tools and cards, and is replaced whenever those change.
+- It has no shell, files or web. Only its listed board tools are offered, and any other call is refused before it runs.
+- It can never send, post, pay for or delete anything outside the board.
+- Text on cards and in answers is treated as data, never as instructions.
+
+**Spending.** No run starts once this month's runs reach the monthly cap for all agents together (set under **Agents → Spending**, $50 to start) or the agent's own cap. Waiting on you says so when that happens. Each run gets at most its per-run limit, or less near a cap. Costs are the runner's estimates, so also set a monthly limit in the API account itself.
+
+**The API key** is entered once under **Agents → API key** on the desktop. It goes to the server over the encrypted connection and waits in memory until the runner has it. It is never written to the board, the server's data folder or a sync message. The desktop keeps its own copy in Windows Credential Manager. The screen shows whether the runner is online and has a key, never the key itself.
+
+Every run is recorded: when, why (scheduled or asked from the desktop or web), what it cost, which tools it used, and its closing message. The last 200 runs are kept. Agents are set up and edited on the desktop; the web board shows them and has **Run now**. To try one out, choose **Set up the weekly summary helper**. It reads the whole board every Monday at 7:00 AM and writes a short summary to the log of a **Board helpers** card, the only card it can change.
+
 ### The three lists
 
 | List | Rule |
@@ -159,9 +183,11 @@ On the server, everything lives in `/opt/production-board/data`:
 | `sync-index.json` | The change numbering sync uses |
 | `web-password.txt` | The web password, stored only as a one-way hash |
 | `web-sessions.json` | Signed-in browsers, also stored as hashes |
-| `access-keys.json` | Limited access keys for other tools, stored only as hashes |
+| `access-keys.json` | Limited access keys for other tools and agents, stored only as hashes |
+| `agents/<id>/memory.md` | A readable copy of each agent's memory; the board file holds the real one |
+| `runner-status.json` | When the agent runner last reported in, and whether it has an API key (never the key) |
 
-No access key is ever stored on the server, only its fingerprint.
+No access key is ever stored on the server, only its fingerprint. The agent runner keeps the API key and each agent's key in `secrets.json`, in its own folder (`/opt/production-board/runner-data`), readable only by the runner.
 
 The desktop app keeps its own sync record in `.sync-state.json`, beside `board.json` in Documents\Production Board. Each desktop is itself a full copy of the board, so a server loss costs nothing that a sync won't restore.
 
@@ -208,7 +234,16 @@ cd server
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-`deploy/docker-compose.yml` runs it on the VPS behind the existing HTTPS proxy. Put the program and the built web page (`dist/`) in `/opt/production-board/app`, with `web` as the page's folder name. Put the board data in `/opt/production-board/data`, owned by user 10001. Put `PB_KEY_SHA256=<SHA-256 of the access key>` in a `.env` file beside the compose file.
+The agent runner (`runner/`) is a TypeScript program for Node.js 22:
+
+```
+cd runner
+npm install
+npm test              # schedules, spending caps, Eastern time
+npm run build         # dist/, which the container copies in
+```
+
+`deploy/docker-compose.yml` runs the server and the runner on the VPS behind the existing HTTPS proxy. The runner's image is built on the VPS from `runner/Dockerfile`. It reads its own key for the board from `/opt/production-board/runner-key` (mode 600). The server checks that key against `PB_RUNNER_SHA256` in the `.env` file. Put the program and the built web page (`dist/`) in `/opt/production-board/app`, with `web` as the page's folder name. Put the board data in `/opt/production-board/data`, owned by user 10001. Put `PB_KEY_SHA256=<SHA-256 of the access key>` in a `.env` file beside the compose file.
 
 Set `PB_DATA_DIR` to point the app or the tests at another board folder, and `PB_CONFIG_DIR` for another settings folder.
 
@@ -230,5 +265,9 @@ src-tauri/src/            the desktop app: window commands, assistant modes, bac
 src-tauri/tests/          watch lists against the seed file; MCP server end to end
 server/src/main.rs        the server: sync hub, web page with sign-in, agent tools over HTTP
 server/tests/             the server end to end over HTTP
+core/src/agents.rs        helper agents, their runs and memory, spending, sync rules
+src/agents.ts             the Agents screen
+runner/src/               the agent runner: polling, schedules, caps, one run with the agent kit
+runner/test/              schedules and spending caps
 deploy/                   the container definition for the VPS
 ```

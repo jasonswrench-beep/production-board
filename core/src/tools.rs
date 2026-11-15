@@ -16,12 +16,17 @@ use std::path::PathBuf;
 
 /// What a caller may see and do. The owner's own sessions have full access;
 /// an access key made for another tool can be limited to reading and to
-/// some tracks.
+/// some tracks. A helper agent's key can also be limited to some tools and
+/// to changing only some cards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scope {
     pub read_only: bool,
     /// None means every track.
     pub tracks: Option<Vec<String>>,
+    /// Cards it may change; None means any card it can see.
+    pub write_cards: Option<Vec<String>>,
+    /// Tools it may call; None means every tool.
+    pub tools: Option<Vec<String>>,
 }
 
 impl Scope {
@@ -29,7 +34,16 @@ impl Scope {
         Scope::default()
     }
     pub fn is_full(&self) -> bool {
-        !self.read_only && self.tracks.is_none()
+        !self.read_only && self.tracks.is_none() && self.write_cards.is_none() && self.tools.is_none()
+    }
+    pub fn offers(&self, tool: &str) -> bool {
+        (!self.read_only || READ_TOOLS.contains(&tool)) && self.tools.as_ref().is_none_or(|t| t.iter().any(|x| x == tool))
+    }
+    fn check_card(&self, id: &str) -> Result<(), String> {
+        match &self.write_cards {
+            Some(c) if !c.iter().any(|x| x == id) => Err("This access key can't change that card.".into()),
+            _ => Ok(()),
+        }
     }
     pub fn allows(&self, track: &str) -> bool {
         self.tracks.as_ref().is_none_or(|t| t.iter().any(|x| x == track))
@@ -256,6 +270,9 @@ impl Ctx {
         if self.scope.read_only && !READ_TOOLS.contains(&name) {
             return Err("This access key can only read the board.".into());
         }
+        if !self.scope.offers(name) {
+            return Err(format!("This access key can't use {name}."));
+        }
         match name {
             "board_summary" => Ok(summary_text(&self.board()?)),
             "list_tracks" => {
@@ -289,6 +306,7 @@ impl Ctx {
             }
             "update_item" => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;
+                self.scope.check_card(&id)?;
                 let fields = a.get("fields").and_then(Value::as_object).cloned().ok_or("update_item needs a fields object.")?;
                 if let Some(t) = fields.get("track").and_then(Value::as_str) {
                     self.scope.check_track(model::find_track(t).map(|t| t.key).unwrap_or(t))?;
@@ -297,6 +315,7 @@ impl Ctx {
             }
             "move_item" => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;
+                self.scope.check_card(&id)?;
                 let stage = s("stage").ok_or("move_item needs a stage.")?;
                 let track = s("track");
                 if let Some(t) = track.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -305,6 +324,9 @@ impl Ctx {
                 self.write(|_| Ok(Op::Move { id: id.clone(), track: track.clone(), stage: stage.clone() }))
             }
             "add_item" => {
+                if self.scope.write_cards.is_some() {
+                    return Err("This access key can't add cards.".into());
+                }
                 let today = crate::today();
                 let track = match s("track") {
                     Some(t) => model::find_track(&t).map(|t| t.key).unwrap_or(""),
@@ -317,6 +339,7 @@ impl Ctx {
             }
             "log_activity" => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;
+                self.scope.check_card(&id)?;
                 let text = s("text").ok_or("log_activity needs text.")?;
                 let (date, next, status) = (s("date"), s("next"), s("status"));
                 self.write(|_| Ok(Op::Log { id: id.clone(), text: text.clone(), date: date.clone(), next: next.clone(), status: status.clone() }))
@@ -336,6 +359,7 @@ impl Ctx {
             }
             "request_approval" => {
                 let card = self.resolve(&s("id").unwrap_or_default())?;
+                self.scope.check_card(&card)?;
                 let action = Action { tool: s("tool").unwrap_or_default(), account: s("account").unwrap_or_default(), text: s("text").unwrap_or_default(), when: s("when").unwrap_or_default() };
                 let from = s("from").unwrap_or_default();
                 let ap = self.store.modify(|b| inbox::request(b, &card, &from, action.clone()))?;

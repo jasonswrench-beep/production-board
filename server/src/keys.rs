@@ -8,6 +8,10 @@
 //!
 //! Only the SHA-256 of each key is kept, in access-keys.json in the data
 //! folder. The key itself is shown once, when it's made.
+//!
+//! Each helper agent also gets a key of its own, made here and handed to the
+//! agent runner once. It covers only the agent's tracks, tools and cards, and
+//! is replaced whenever those change.
 
 use board_core::model::{self, TRACKS};
 use board_core::tools::Scope;
@@ -29,11 +33,22 @@ pub struct KeyEntry {
     pub tracks: Vec<String>,
     pub created: String,
     pub last_used: String,
+    /// For an agent's key: the agent's id, and the cards and tools it's
+    /// limited to.
+    pub agent: String,
+    pub cards: Vec<String>,
+    pub tools: Vec<String>,
 }
 
 impl KeyEntry {
     pub fn scope(&self) -> Scope {
-        Scope { read_only: !self.write, tracks: if self.tracks.is_empty() { None } else { Some(self.tracks.clone()) } }
+        let agent = !self.agent.is_empty();
+        Scope {
+            read_only: !self.write,
+            tracks: if self.tracks.is_empty() { None } else { Some(self.tracks.clone()) },
+            write_cards: if agent && !self.cards.is_empty() { Some(self.cards.clone()) } else { None },
+            tools: if agent { Some(self.tools.clone()) } else { None },
+        }
     }
 
     /// The entry as shown to the owner: everything but the hash.
@@ -106,11 +121,55 @@ impl Keys {
             write,
             tracks,
             created: today.to_string(),
-            last_used: String::new(),
+            ..Default::default()
         };
         self.list.push(entry.clone());
         self.save()?;
         Ok((entry, key))
+    }
+
+    /// Make sure each agent has one key matching its access, making new ones
+    /// where needed. `have` is the key id the runner holds for each agent.
+    /// Returns the new keys, (agent id, key id, key), and whether anything changed.
+    pub fn sync_agents(&mut self, agents: &[board_core::agents::Agent], have: &std::collections::HashMap<String, String>, today: &str) -> Result<Vec<(String, String, String)>, String> {
+        let mut out = Vec::new();
+        let before = self.list.len();
+        let live: Vec<&str> = agents.iter().filter(|a| a.is_live()).map(|a| a.id.as_str()).collect();
+        self.list.retain(|k| k.agent.is_empty() || live.contains(&k.agent.as_str()));
+        let mut changed = self.list.len() != before;
+        for a in agents.iter().filter(|a| a.is_live()) {
+            let (write, tracks, cards, tools) = board_core::agents::key_scope(a);
+            let wanted = |k: &KeyEntry| k.agent == a.id && k.write == write && k.tracks == tracks && k.cards == cards && k.tools == tools;
+            let held = have.get(&a.id);
+            if self.list.iter().any(|k| wanted(k) && held == Some(&k.id)) {
+                // The runner holds the current key; drop any older ones.
+                let n = self.list.len();
+                self.list.retain(|k| k.agent != a.id || held == Some(&k.id));
+                changed |= self.list.len() != n;
+                continue;
+            }
+            self.list.retain(|k| k.agent != a.id);
+            let key = format!("pbk_{}", crate::random_token());
+            let entry = KeyEntry {
+                id: format!("k{}", &crate::random_token()[..10]),
+                name: format!("Agent: {}", a.name),
+                sha256: crate::hex(&crate::sha256(key.as_bytes())),
+                write,
+                tracks,
+                created: today.to_string(),
+                last_used: String::new(),
+                agent: a.id.clone(),
+                cards,
+                tools,
+            };
+            out.push((a.id.clone(), entry.id.clone(), key));
+            self.list.push(entry);
+            changed = true;
+        }
+        if changed {
+            self.save()?;
+        }
+        Ok(out)
     }
 
     pub fn revoke(&mut self, id: &str) -> Result<(), String> {

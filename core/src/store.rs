@@ -21,6 +21,10 @@ pub struct Board {
     pub questions: Vec<Question>,
     /// Proposed actions waiting for the owner's yes, and decided ones.
     pub approvals: Vec<Approval>,
+    /// Helper agents, their runs and the spending cap (see agents.rs).
+    pub agents: Vec<crate::agents::Agent>,
+    pub runs: Vec<crate::agents::AgentRun>,
+    pub agent_settings: Option<crate::agents::AgentSettings>,
 }
 
 impl Board {
@@ -64,6 +68,9 @@ impl Board {
         if let Value::Object(o) = v {
             b.questions = crate::inbox::parse_list(o.get("questions"));
             b.approvals = crate::inbox::parse_list(o.get("approvals"));
+            b.agents = crate::inbox::parse_list(o.get("agents"));
+            b.runs = crate::inbox::parse_list(o.get("runs"));
+            b.agent_settings = o.get("agentSettings").and_then(|v| serde_json::from_value(v.clone()).ok());
         }
         for p in arr {
             if !p.is_object() {
@@ -85,6 +92,11 @@ impl Board {
         m.insert("projects".into(), json!(self.projects));
         m.insert("questions".into(), json!(self.questions));
         m.insert("approvals".into(), json!(self.approvals));
+        if !self.agents.is_empty() || !self.runs.is_empty() || self.agent_settings.is_some() {
+            m.insert("agents".into(), json!(self.agents));
+            m.insert("runs".into(), json!(self.runs));
+            m.insert("agentSettings".into(), json!(self.agent_settings));
+        }
         Value::Object(m)
     }
 }

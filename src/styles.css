@@ -285,3 +285,42 @@ pre.snippet { font-family: var(--mono); font-size: 12px; background: var(--bg); 
 .card .cf .wbadge { color: var(--focus); font-weight: 500; }
 .cwait { border: 1px solid var(--focus); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 @media (max-width: 720px) { .wform { flex-direction: column; align-items: stretch; } }
+
+/* ---------- agents ---------- */
+#gdlg { width: min(760px, calc(100vw - 32px)); }
+.gform { gap: 14px; }
+.gspent { margin: 0; font-family: var(--mono); font-size: 14px; }
+.gmeter { height: 8px; border-radius: 999px; background: var(--sunk); overflow: hidden; }
+.gmeter > div { height: 100%; width: 0; background: var(--software, var(--muted)); border-radius: 999px; }
+.gmeter > div.warn { background: var(--crit); }
+.glist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.gagent { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); min-width: 0; }
+.ghead { display: flex; align-items: center; gap: 10px; }
+.ghead h4, .gagent > h4 { margin: 0; font-size: 15px; }
+.gon, .goff { font-size: 11.5px; font-family: var(--mono); border-radius: 999px; padding: 1px 8px; border: 1px solid var(--line); }
+.gon { color: var(--ink); background: var(--sunk); }
+.goff { color: var(--muted); }
+.gmeta { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.gsub summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.gsub[open] summary { margin-bottom: 6px; }
+.gnotes, .gruns { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.gnotes li { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: start; font-size: 13px; }
+.gwhen { font-family: var(--mono); font-size: 11.5px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
+.gtext { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.grun { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; display: flex; flex-direction: column; gap: 3px; }
+.grun.s-done { border-left-color: var(--software, var(--muted)); }
+.grun.s-failed { border-left-color: var(--crit); }
+.grun.s-running, .grun.s-queued { border-left-color: var(--muted); border-left-style: dashed; }
+.grtop { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; color: var(--muted); }
+.grtop b { color: var(--ink); font-weight: 600; }
+.gdays, .gtools { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
+.gdays legend, .gtools legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.gtools { flex-direction: column; }
+.gedit textarea { width: 100%; box-sizing: border-box; font: inherit; }
+@media (max-width: 560px) {
+  .gnotes li { grid-template-columns: 1fr; }
+}
+.gform .inline { flex-wrap: wrap; }
+.gform .inline input { flex: 1 1 220px; min-width: 0; }
+.gform .inline .btn { white-space: nowrap; }
+.gnotes li .btn { justify-self: start; }

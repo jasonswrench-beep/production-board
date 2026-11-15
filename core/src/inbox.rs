@@ -87,7 +87,7 @@ fn hours_since(s: &str) -> Option<i64> {
     parse(s).map(|t| (chrono::Local::now().fixed_offset() - t).num_hours())
 }
 
-fn new_id(prefix: &str, text: &str) -> String {
+pub(crate) fn new_id(prefix: &str, text: &str) -> String {
     use std::hash::{Hash, Hasher};
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let mut h = std::collections::hash_map::DefaultHasher::new();

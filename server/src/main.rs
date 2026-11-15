@@ -18,14 +18,20 @@
 //!
 //! What each caller may reach:
 //!
-//!   main key        everything: /mcp, sync, change feed, web password, keys
+//!   main key        everything: /mcp, sync, change feed, web password, keys,
+//!                   and handing the agents' API key to the runner
 //!   limited key     /mcp (its tracks; read-only unless allowed to change),
 //!                   POST /api/changes and POST /api/ping
+//!   runner key      /api/runner/* only (PB_RUNNER_SHA256): the agent runner
+//!                   reads the agents, records runs and receives its keys
 //!   web sign-in     the web page and its board commands
+//!
+//! The agents' API key never touches the disk here. The desktop sends it
+//! once; it waits in memory until the runner confirms it has it.
 
 mod keys;
 
-use board_core::commands;
+use board_core::{agents, commands, inbox};
 use board_core::store::{read_board_file, Store};
 use board_core::sync::{Hub, SyncRequest};
 use board_core::tools::{Ctx, Scope};
@@ -52,6 +58,28 @@ struct App {
     key_hash: Option<[u8; 32]>,
     keys: Mutex<keys::Keys>,
     auth: Mutex<Auth>,
+    runner_hash: Option<[u8; 32]>,
+    runner: Mutex<Runner>,
+}
+
+/// What the runner last reported. Kept in runner-status.json; no secrets.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct RunnerStatus {
+    last_seen: String,
+    version: String,
+    api_key_set: bool,
+    api_key_set_at: String,
+    /// The stamp of the last key hand-off the runner took in.
+    api_key_stamp: String,
+    last_error: String,
+}
+
+#[derive(Default)]
+struct Runner {
+    status: RunnerStatus,
+    /// A key waiting to reach the runner: Some(key) to set, None to remove.
+    pending: Option<(String, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -172,6 +200,29 @@ impl App {
         a.sessions.get(&hex(&sha256(token.as_bytes()))).is_some_and(|exp| {
             let started = exp.saturating_sub(SESSION_DAYS * 86400);
             *exp > now_secs() && now_secs().saturating_sub(started) <= FRESH_HOURS * 3600
+        })
+    }
+
+    fn runner_file(&self) -> PathBuf {
+        self.store.dir.join("runner-status.json")
+    }
+
+    fn is_runner(&self, key: &str) -> bool {
+        self.runner_hash.as_ref().is_some_and(|h| same(&sha256(key.trim().as_bytes()), h))
+    }
+
+    fn runner_status_json(&self) -> Value {
+        let r = self.runner.lock().unwrap();
+        let online = chrono::DateTime::parse_from_rfc3339(&r.status.last_seen).is_ok_and(|t| (chrono::Local::now().fixed_offset() - t).num_seconds() < 180);
+        json!({
+            "configured": self.runner_hash.is_some(),
+            "online": online,
+            "lastSeen": r.status.last_seen,
+            "version": r.status.version,
+            "apiKeySet": r.status.api_key_set,
+            "apiKeySetAt": r.status.api_key_set_at,
+            "keyWaiting": r.pending.is_some(),
+            "lastError": r.status.last_error,
         })
     }
 
@@ -320,6 +371,8 @@ struct Access {
 
 enum Who {
     Nobody,
+    /// The agent runner, with its own key.
+    Runner,
     /// A signed-in browser, and whether it signed in recently.
     Browser(bool),
     Key(Access),
@@ -327,6 +380,9 @@ enum Who {
 
 fn who(app: &App, req: &Req) -> Who {
     if let Some(k) = req.bearer() {
+        if app.is_runner(k) {
+            return Who::Runner;
+        }
         return match app.key_access(k) {
             Some(a) => Who::Key(a),
             None => Who::Nobody,
@@ -369,9 +425,19 @@ fn route(app: &App, req: &Req) -> Reply {
             _ => Reply::error(401, "This endpoint needs the board's access key.").with("WWW-Authenticate", "Bearer".into()),
         };
     }
+    if let Some(rest) = p.strip_prefix("/api/runner/") {
+        return match (caller, &req.method) {
+            (Who::Runner, Method::Post) => runner_api(app, req, rest),
+            (Who::Runner, _) => Reply::error(405, "Use POST."),
+            _ => Reply::error(401, "This endpoint is for the agent runner."),
+        };
+    }
     if let Some(rest) = p.strip_prefix("/api/") {
         if matches!(caller, Who::Nobody) {
             return Reply::error(401, "Sign in first.");
+        }
+        if matches!(caller, Who::Runner) {
+            return Reply::error(403, "The runner's key reaches only /api/runner/.");
         }
         if matches!(caller, Who::Browser(_)) && req.method == Method::Post && !same_origin(req) {
             return Reply::error(403, "That request didn't come from the board's own page.");
@@ -462,7 +528,21 @@ fn api(app: &App, req: &Req, rest: &str, caller: &Who) -> Reply {
                 let (questions, approvals) = hub.records_since(since, &scope)?;
                 Ok(json!({"seq": seq, "changes": changes, "questions": questions, "approvals": approvals}))
             }
-            (Method::Post, "keys/list") if by_key => Ok(json!({"keys": app.keys.lock().unwrap().list.iter().map(|k| k.public()).collect::<Vec<_>>()})),
+            (Method::Post, "keys/list") if by_key => Ok(json!({"keys": app.keys.lock().unwrap().list.iter().filter(|k| k.agent.is_empty()).map(|k| k.public()).collect::<Vec<_>>()})),
+            (Method::Post, "agents/api-key") if by_key => {
+                let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+                let clear = v.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                let key = v.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                if !clear && (key.len() < 20 || key.len() > 400 || key.chars().any(|c| c.is_whitespace() || c.is_control())) {
+                    return Err("That doesn't look like an API key. Copy the whole key and try again.".into());
+                }
+                if app.runner_hash.is_none() {
+                    return Err("The agent runner isn't set up on this server yet.".into());
+                }
+                app.runner.lock().unwrap().pending = Some((agents::now_stamp(), if clear { None } else { Some(key) }));
+                Ok(app.runner_status_json())
+            }
+            (Method::Post, "agents/status") => Ok(app.runner_status_json()),
             (Method::Post, "keys/create") if by_key => {
                 let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
                 let (entry, key) = app.keys.lock().unwrap().create(&v, &board_core::today())?;
@@ -527,7 +607,10 @@ fn call(app: &App, cmd: &str, a: &Value, fresh: bool) -> Result<Value, String> {
             commands::delete_item(&app.store, &s("id"))?;
             Value::Null
         }
-        "answer_question" | "decide_approval" if !fresh => return Err("reauth".into()),
+        "answer_question" | "decide_approval" | "run_agent" if !fresh => return Err("reauth".into()),
+        "run_agent" => commands::agent_command(&app.store, cmd, a, "web")?,
+        c if commands::AGENT_COMMANDS.contains(&c) => return Err("Agent settings are changed in the desktop app.".into()),
+        "agent_status" => app.runner_status_json(),
         "answer_question" => {
             commands::answer_question(&app.store, &s("id"), &s("answer"), "web")?;
             Value::Null
@@ -540,6 +623,90 @@ fn call(app: &App, cmd: &str, a: &Value, fresh: bool) -> Result<Value, String> {
     };
     hub.reconcile()?;
     Ok(out)
+}
+
+/// The agent runner's calls. It reads the agents and their keys, records
+/// runs and memory, and posts a notice to Waiting on you when it must.
+fn runner_api(app: &App, req: &Req, rest: &str) -> Reply {
+    let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let result = (|| -> Result<Value, String> {
+        let mut hub = app.hub.lock().unwrap();
+        match rest {
+            "poll" => {
+                let status = RunnerStatus {
+                    last_seen: agents::now_stamp(),
+                    version: s("version"),
+                    api_key_set: v.get("apiKeySet").and_then(Value::as_bool).unwrap_or(false),
+                    api_key_set_at: s("apiKeySetAt"),
+                    api_key_stamp: s("apiKeyStamp"),
+                    last_error: s("lastError"),
+                };
+                let api_key = {
+                    let mut r = app.runner.lock().unwrap();
+                    if r.pending.as_ref().is_some_and(|(stamp, _)| *stamp == status.api_key_stamp) {
+                        r.pending = None;
+                    }
+                    r.status = status;
+                    let _ = std::fs::write(app.runner_file(), serde_json::to_string_pretty(&r.status).unwrap());
+                    r.pending.clone()
+                };
+                let have: HashMap<String, String> = v.get("have").and_then(|h| serde_json::from_value(h.clone()).ok()).unwrap_or_default();
+                let board = app.store.load()?;
+                let new_keys = app.keys.lock().unwrap().sync_agents(&board.agents, &have, &board_core::today())?;
+                if !new_keys.is_empty() {
+                    app.store.modify(|b| {
+                        for (aid, kid, _) in &new_keys {
+                            if let Some(a) = b.agents.iter_mut().find(|a| a.id == *aid) {
+                                a.key_id = kid.clone();
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    hub.reconcile()?;
+                }
+                let mut out = agents::runner_view(&app.store.load()?);
+                out["newKeys"] = Value::Object(new_keys.into_iter().map(|(aid, kid, key)| (aid, json!({"keyId": kid, "key": key}))).collect());
+                if let Some((stamp, key)) = api_key {
+                    out["apiKey"] = match key {
+                        Some(k) => json!({"stamp": stamp, "set": k}),
+                        None => json!({"stamp": stamp, "clear": true}),
+                    };
+                }
+                Ok(out)
+            }
+            "run" => {
+                app.store.modify(|b| agents::runner_record(b, v.get("run").unwrap_or(&Value::Null)))?;
+                hub.reconcile()?;
+                Ok(json!({"ok": true}))
+            }
+            "notes" => {
+                let notes: Vec<String> = board_core::model::str_list(v.get("notes"));
+                app.store.modify(|b| agents::runner_notes(b, &s("agentId"), &notes))?;
+                hub.reconcile()?;
+                Ok(json!({"ok": true}))
+            }
+            "notice" => {
+                let text = s("text");
+                if text.trim().is_empty() {
+                    return Err("The notice has no text.".into());
+                }
+                let card = s("cardId");
+                let q = app.store.modify(|b| {
+                    let card = if b.get(&card).is_some() { card.clone() } else { String::new() };
+                    inbox::ask(b, &card, "Agent runner", &text, vec![])
+                })?;
+                hub.reconcile()?;
+                Ok(json!({"id": q.id}))
+            }
+            _ => Err("not-found".into()),
+        }
+    })();
+    match result {
+        Ok(v) => Reply::json(200, v),
+        Err(e) if e == "not-found" => Reply::error(404, "Not found."),
+        Err(e) => Reply::error(400, &e),
+    }
 }
 
 /// Streamable HTTP transport for the board's tools: one JSON-RPC message (or
@@ -612,7 +779,10 @@ fn main() {
         }
     };
     let keys = Mutex::new(keys::Keys::load(&store.dir));
-    let app = Arc::new(App { hub: Mutex::new(hub), store, web_dir, key_hash, keys, auth: Mutex::new(Auth::default()) });
+    let runner_hash = std::env::var("PB_RUNNER_SHA256").ok().and_then(|h| unhex(&h));
+    let status: RunnerStatus = std::fs::read_to_string(store.dir.join("runner-status.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let runner = Mutex::new(Runner { status, pending: None });
+    let app = Arc::new(App { hub: Mutex::new(hub), store, web_dir, key_hash, keys, auth: Mutex::new(Auth::default()), runner_hash, runner });
     app.load_sessions();
     let server = match Server::http(&listen) {
         Ok(s) => Arc::new(s),

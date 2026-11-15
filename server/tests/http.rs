@@ -10,6 +10,7 @@ use std::process::{Child, Command};
 use std::time::Duration;
 
 const KEY: &str = "test-access-key-0123456789";
+const RUNNER: &str = "test-runner-key-9876543210";
 
 struct Running {
     child: Child,
@@ -36,6 +37,7 @@ fn start() -> Running {
     let child = Command::new(env!("CARGO_BIN_EXE_production-board-server"))
         .args(["--data-dir", temp("data").to_str().unwrap(), "--web-dir", web.to_str().unwrap(), "--listen", &format!("127.0.0.1:{port}")])
         .env("PB_KEY_SHA256", hash)
+        .env("PB_RUNNER_SHA256", Sha256::digest(RUNNER.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())
         .spawn()
         .unwrap();
     let url = format!("http://127.0.0.1:{port}");
@@ -216,4 +218,88 @@ fn limited_access_keys() {
     http::post(&url, KEY, "/api/keys/revoke", &json!({"id": id})).unwrap();
     assert!(http::post(&url, &ro, "/api/ping", &json!({})).is_err());
     assert_eq!(status(ureq::post(&format!("{url}/mcp")).set("Authorization", &format!("Bearer {ro}")).send_json(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))), 401);
+}
+
+fn post(url: &str, key: &str, body: Value) -> Result<Value, (u16, String)> {
+    match ureq::post(url).set("Authorization", &format!("Bearer {key}")).send_json(body) {
+        Ok(r) => Ok(r.into_json().unwrap()),
+        Err(ureq::Error::Status(c, r)) => Err((c, r.into_string().unwrap_or_default())),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn tool(url: &str, key: &str, name: &str, args: Value) -> (bool, String) {
+    let v = post(&format!("{url}/mcp"), key, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})).unwrap();
+    (v["result"]["isError"].as_bool().unwrap_or(false), v["result"]["content"][0]["text"].as_str().unwrap_or("").to_string())
+}
+
+#[test]
+fn agent_runner_reads_agents_records_runs_and_gets_its_keys() {
+    let s = start();
+    let url = s.url.clone();
+    let pc = Store { dir: temp("pc") };
+    seed_into(&pc);
+    let aid = board_core::commands::agent_command(&pc, "add_summary_helper", &json!({}), "desktop").unwrap().as_str().unwrap().to_string();
+    http::sync(&pc, &url, KEY).unwrap();
+
+    // Each key reaches only its own part of the server.
+    assert_eq!(post(&format!("{url}/api/runner/poll"), KEY, json!({})).unwrap_err().0, 401);
+    assert_eq!(post(&format!("{url}/api/sync"), RUNNER, json!({"since": 0, "push": []})).unwrap_err().0, 403);
+    assert_eq!(post(&format!("{url}/mcp"), RUNNER, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap_err().0, 401);
+
+    // The runner sees the agent and gets a key made just for it, once.
+    let p = post(&format!("{url}/api/runner/poll"), RUNNER, json!({"version": "test", "have": {}})).unwrap();
+    assert_eq!(p["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(p["monthlyCap"], 50.0);
+    let nk = &p["newKeys"][&aid];
+    let (kid, akey) = (nk["keyId"].as_str().unwrap().to_string(), nk["key"].as_str().unwrap().to_string());
+    let p2 = post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {aid.clone(): kid.clone()}})).unwrap();
+    assert!(p2["newKeys"].as_object().unwrap().is_empty());
+    assert_eq!(p2["agents"][0]["keyId"], kid.as_str());
+    // Agent keys aren't in the owner's list of keys for other tools.
+    assert!(post(&format!("{url}/api/keys/list"), KEY, json!({})).unwrap()["keys"].as_array().unwrap().is_empty());
+
+    // The agent's key offers only its tools and writes only to its card.
+    let list = post(&format!("{url}/mcp"), &akey, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+    assert!(!tool(&url, &akey, "log_activity", json!({"id": "board-helpers", "text": "Summary: quiet week."})).0);
+    let other = pc.load().unwrap().projects.iter().find(|p| p.id != "board-helpers").unwrap().id.clone();
+    assert!(tool(&url, &akey, "log_activity", json!({"id": other, "text": "x"})).0);
+    assert!(tool(&url, &akey, "move_item", json!({"id": "board-helpers", "stage": "build"})).0);
+
+    // The API key: checked, held until the runner confirms, never shown back.
+    assert_eq!(post(&format!("{url}/api/agents/api-key"), KEY, json!({"key": "short"})).unwrap_err().0, 400);
+    let st = post(&format!("{url}/api/agents/api-key"), KEY, json!({"key": "test-api-key-0000000000000000"})).unwrap();
+    assert_eq!(st["keyWaiting"], true);
+    assert!(!st.to_string().contains("test-api-key"));
+    let p3 = post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {aid.clone(): kid.clone()}})).unwrap();
+    assert_eq!(p3["apiKey"]["set"], "test-api-key-0000000000000000");
+    let stamp = p3["apiKey"]["stamp"].as_str().unwrap().to_string();
+    let p4 = post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {aid.clone(): kid.clone()}, "apiKeySet": true, "apiKeySetAt": stamp, "apiKeyStamp": stamp})).unwrap();
+    assert!(p4.get("apiKey").is_none());
+    let st = post(&format!("{url}/api/agents/status"), KEY, json!({})).unwrap();
+    assert_eq!((st["keyWaiting"].as_bool(), st["apiKeySet"].as_bool(), st["online"].as_bool()), (Some(false), Some(true), Some(true)));
+
+    // A run asked for at home goes to the runner, which records it.
+    let rid = board_core::commands::agent_command(&pc, "run_agent", &json!({"id": aid}), "desktop").unwrap().as_str().unwrap().to_string();
+    http::sync(&pc, &url, KEY).unwrap();
+    let p5 = post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {aid.clone(): kid.clone()}})).unwrap();
+    assert!(p5["runs"].as_array().unwrap().iter().any(|r| r["id"] == rid.as_str() && r["status"] == "queued"));
+    let at = board_core::agents::now_stamp();
+    post(&format!("{url}/api/runner/run"), RUNNER, json!({"run": {"id": rid, "status": "done", "startedAt": at, "endedAt": at, "where": "cloud", "estCost": 0.04, "outcome": "Wrote the summary."}})).unwrap();
+    post(&format!("{url}/api/runner/notes"), RUNNER, json!({"agentId": aid, "notes": ["Prism moved to Working build."]})).unwrap();
+    post(&format!("{url}/api/runner/notice"), RUNNER, json!({"text": "The monthly cap is reached.", "cardId": "board-helpers"})).unwrap();
+    http::sync(&pc, &url, KEY).unwrap();
+    let b = pc.load().unwrap();
+    let r = b.runs.iter().find(|r| r.id == rid).unwrap();
+    assert_eq!((r.status.as_str(), r.est_cost), ("done", 0.04));
+    assert_eq!(b.agents[0].memory[0].text, "Prism moved to Working build.");
+    assert!(b.questions.iter().any(|q| q.from == "Agent runner" && q.card_id == "board-helpers"));
+    assert!(b.get("board-helpers").unwrap().log.iter().any(|l| l.t.contains("quiet week")));
+
+    // Removing the agent revokes its key at the next poll.
+    board_core::commands::agent_command(&pc, "remove_agent", &json!({"id": aid}), "desktop").unwrap();
+    http::sync(&pc, &url, KEY).unwrap();
+    post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {aid.clone(): kid.clone()}})).unwrap();
+    assert_eq!(post(&format!("{url}/mcp"), &akey, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap_err().0, 401);
 }

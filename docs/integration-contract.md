@@ -1,6 +1,6 @@
 # Integration contract: Production Board
 
-This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.6.0. Where this document and the code disagree, the code wins, so fix this document.
+This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.7.0. Where this document and the code disagree, the code wins, so fix this document.
 
 ## 1. What the board is responsible for
 
@@ -93,6 +93,8 @@ What each key reaches:
 | Sync, web password, keys, web page commands | Yes | No (403) |
 
 A card outside a key's tracks doesn't exist as far as that key can tell. Lookups for it fail the same way as for a card that was never there.
+
+Since 1.7.0 the board's own helper agents also use limited keys, made by the server for each agent. These keys can be narrowed further, to some tools and to changing only some cards. They don't appear in the list of keys for other tools. A connected system never needs one.
 
 ### Errors
 

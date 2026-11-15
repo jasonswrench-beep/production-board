@@ -24,6 +24,7 @@
 //! record. A client sends the ones it created or decided; the server keeps the
 //! first decision it receives and sends its copy back, which the client takes.
 
+use crate::agents::{self, Agent, AgentRun, AgentSettings};
 use crate::inbox::{self, Approval, Question};
 use crate::model::{Item, LogEntry, LOG_KEEP};
 use crate::store::{Board, Store};
@@ -53,6 +54,13 @@ pub struct SyncRequest {
     pub questions: Vec<Question>,
     #[serde(default)]
     pub approvals: Vec<Approval>,
+    /// Agents edited here, runs asked for here, and the spending settings.
+    #[serde(default)]
+    pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub runs: Vec<AgentRun>,
+    #[serde(default)]
+    pub agent_settings: Option<AgentSettings>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -80,6 +88,58 @@ pub struct SyncResponse {
     pub questions: Vec<Question>,
     #[serde(default)]
     pub approvals: Vec<Approval>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub runs: Vec<AgentRun>,
+    #[serde(default)]
+    pub agent_settings: Option<AgentSettings>,
+}
+
+/// A record kept whole rather than merged field by field: questions,
+/// approvals, agents, runs and the agents' spending settings. Each is
+/// numbered under "<prefix>:<id>".
+pub trait Rec: Serialize + Clone + PartialEq {
+    const P: &'static str;
+    fn rid(&self) -> &str;
+    fn key(&self) -> String {
+        format!("{}:{}", Self::P, self.rid())
+    }
+}
+
+impl Rec for Question {
+    const P: &'static str = "q";
+    fn rid(&self) -> &str {
+        &self.id
+    }
+}
+impl Rec for Approval {
+    const P: &'static str = "a";
+    fn rid(&self) -> &str {
+        &self.id
+    }
+}
+impl Rec for Agent {
+    const P: &'static str = "g";
+    fn rid(&self) -> &str {
+        &self.id
+    }
+}
+impl Rec for AgentRun {
+    const P: &'static str = "r";
+    fn rid(&self) -> &str {
+        &self.id
+    }
+}
+impl Rec for AgentSettings {
+    const P: &'static str = "s";
+    fn rid(&self) -> &str {
+        "settings"
+    }
+}
+
+fn keyed<T: Rec>(list: &[T]) -> impl Iterator<Item = (String, Value)> + '_ {
+    list.iter().map(|x| (x.key(), serde_json::to_value(x).unwrap()))
 }
 
 // ---------- server side ----------
@@ -116,9 +176,8 @@ pub struct Hub {
 }
 
 fn record_keys(b: &Board) -> Vec<(String, Value)> {
-    let q = b.questions.iter().map(|q| (format!("q:{}", q.id), serde_json::to_value(q).unwrap()));
-    let a = b.approvals.iter().map(|a| (format!("a:{}", a.id), serde_json::to_value(a).unwrap()));
-    q.chain(a).collect()
+    let settings: Vec<AgentSettings> = b.agent_settings.iter().cloned().collect();
+    keyed(&b.questions).chain(keyed(&b.approvals)).chain(keyed(&b.agents)).chain(keyed(&b.runs)).chain(keyed(&settings)).collect()
 }
 
 impl Hub {
@@ -192,6 +251,7 @@ impl Hub {
     pub fn reconcile(&mut self) -> Result<(), String> {
         let b = self.store.load()?;
         if self.reconcile_board(&b) {
+            agents::write_mirrors(&self.store.dir, &b);
             self.save_index()?;
         }
         Ok(())
@@ -220,6 +280,7 @@ impl Hub {
                 }
             }
             inbox::absorb_pushed(b, &req.questions, &req.approvals);
+            agents::absorb_pushed(b, &req.agents, &req.runs, req.agent_settings.as_ref());
             Ok(())
         })?;
         self.reconcile()?;
@@ -233,7 +294,12 @@ impl Hub {
         let newer = |k: String| self.index.records.get(&k).is_some_and(|s| *s > req.since);
         let questions = board.questions.iter().filter(|q| sent_q.contains(q.id.as_str()) || newer(format!("q:{}", q.id))).cloned().collect();
         let approvals = board.approvals.iter().filter(|a| sent_a.contains(a.id.as_str()) || newer(format!("a:{}", a.id))).cloned().collect();
-        Ok(SyncResponse { seq: self.index.seq, changes, accepted, rejected, questions, approvals })
+        let sent_g: HashSet<&str> = req.agents.iter().map(|a| a.id.as_str()).collect();
+        let sent_r: HashSet<&str> = req.runs.iter().map(|r| r.id.as_str()).collect();
+        let agents = board.agents.iter().filter(|a| sent_g.contains(a.id.as_str()) || newer(a.key())).cloned().collect();
+        let runs = board.runs.iter().filter(|r| sent_r.contains(r.id.as_str()) || newer(r.key())).cloned().collect();
+        let agent_settings = board.agent_settings.clone().filter(|s| req.agent_settings.is_some() || newer(s.key()));
+        Ok(SyncResponse { seq: self.index.seq, changes, accepted, rejected, questions, approvals, agents, runs, agent_settings })
     }
 
     /// Questions and approvals changed after `since` that `scope` may see.
@@ -440,45 +506,33 @@ impl ClientState {
         out
     }
 
-    /// Questions and approvals that differ from the server's last copy.
-    pub fn pending_records(&self, board: &Board) -> (Vec<Question>, Vec<Approval>) {
-        let differs = |k: String, v: Value| self.records.get(&k) != Some(&v);
-        let qs = board.questions.iter().filter(|q| differs(format!("q:{}", q.id), serde_json::to_value(q).unwrap())).cloned().collect();
-        let aps = board.approvals.iter().filter(|a| differs(format!("a:{}", a.id), serde_json::to_value(a).unwrap())).cloned().collect();
-        (qs, aps)
+    /// Records that differ from the server's last copy.
+    pub fn pending_records(&self, board: &Board) -> Records {
+        let settings: Vec<AgentSettings> = board.agent_settings.iter().cloned().collect();
+        Records {
+            questions: pending_of(&self.records, &board.questions),
+            approvals: pending_of(&self.records, &board.approvals),
+            agents: pending_of(&self.records, &board.agents),
+            runs: pending_of(&self.records, &board.runs),
+            agent_settings: pending_of(&self.records, &settings).pop(),
+        }
     }
 
     /// Take the server's copies. A record changed here while the round trip
     /// was under way keeps its local change, to be sent next time.
-    pub fn absorb_records(&mut self, b: &mut Board, sent_q: &[Question], sent_a: &[Approval], resp: &SyncResponse) -> bool {
-        let mut more = false;
-        for q in &resp.questions {
-            let k = format!("q:{}", q.id);
-            let i = b.questions.iter().position(|x| x.id == q.id);
-            let moved = i.is_some_and(|i| {
-                let local = &b.questions[i];
-                sent_q.iter().find(|s| s.id == q.id) != Some(local) && self.records.get(&k) != Some(&serde_json::to_value(local).unwrap())
-            });
-            self.records.insert(k, serde_json::to_value(q).unwrap());
-            match i {
-                Some(_) if moved => more = true,
-                Some(i) => b.questions[i] = q.clone(),
-                None => b.questions.push(q.clone()),
-            }
-        }
-        for a in &resp.approvals {
-            let k = format!("a:{}", a.id);
-            let i = b.approvals.iter().position(|x| x.id == a.id);
-            let moved = i.is_some_and(|i| {
-                let local = &b.approvals[i];
-                sent_a.iter().find(|s| s.id == a.id) != Some(local) && self.records.get(&k) != Some(&serde_json::to_value(local).unwrap())
-            });
-            self.records.insert(k, serde_json::to_value(a).unwrap());
-            match i {
-                Some(_) if moved => more = true,
-                Some(i) => b.approvals[i] = a.clone(),
-                None => b.approvals.push(a.clone()),
-            }
+    pub fn absorb_records(&mut self, b: &mut Board, sent: &Records, resp: &SyncResponse) -> bool {
+        let mut more = absorb_of(&mut self.records, &mut b.questions, &sent.questions, &resp.questions);
+        more |= absorb_of(&mut self.records, &mut b.approvals, &sent.approvals, &resp.approvals);
+        more |= absorb_of(&mut self.records, &mut b.agents, &sent.agents, &resp.agents);
+        more |= absorb_of(&mut self.records, &mut b.runs, &sent.runs, &resp.runs);
+        let mut settings: Vec<AgentSettings> = b.agent_settings.take().into_iter().collect();
+        let sent_s: Vec<AgentSettings> = sent.agent_settings.iter().cloned().collect();
+        let got_s: Vec<AgentSettings> = resp.agent_settings.iter().cloned().collect();
+        more |= absorb_of(&mut self.records, &mut settings, &sent_s, &got_s);
+        b.agent_settings = settings.pop();
+        if b.runs.len() > agents::RUNS_KEEP {
+            b.runs.sort_by(|x, y| y.requested_at.cmp(&x.requested_at).then(y.id.cmp(&x.id)));
+            b.runs.truncate(agents::RUNS_KEEP);
         }
         more
     }
@@ -554,6 +608,39 @@ impl ClientState {
     }
 }
 
+/// What a client sends besides cards.
+#[derive(Clone, Debug, Default)]
+pub struct Records {
+    pub questions: Vec<Question>,
+    pub approvals: Vec<Approval>,
+    pub agents: Vec<Agent>,
+    pub runs: Vec<AgentRun>,
+    pub agent_settings: Option<AgentSettings>,
+}
+
+fn pending_of<T: Rec>(records: &BTreeMap<String, Value>, list: &[T]) -> Vec<T> {
+    list.iter().filter(|x| records.get(&x.key()) != Some(&serde_json::to_value(x).unwrap())).cloned().collect()
+}
+
+fn absorb_of<T: Rec>(records: &mut BTreeMap<String, Value>, local: &mut Vec<T>, sent: &[T], incoming: &[T]) -> bool {
+    let mut more = false;
+    for x in incoming {
+        let k = x.key();
+        let i = local.iter().position(|l| l.rid() == x.rid());
+        let moved = i.is_some_and(|i| {
+            let l = &local[i];
+            sent.iter().find(|s| s.rid() == x.rid()) != Some(l) && records.get(&k) != Some(&serde_json::to_value(l).unwrap())
+        });
+        records.insert(k, serde_json::to_value(x).unwrap());
+        match i {
+            Some(_) if moved => more = true,
+            Some(i) => local[i] = x.clone(),
+            None => local.push(x.clone()),
+        }
+    }
+    more
+}
+
 fn put_or_remove(b: &mut Board, id: &str, item: Option<Item>) {
     match item {
         Some(it) => b.put(it),
@@ -568,16 +655,23 @@ fn put_or_remove(b: &mut Board, id: &str, item: Option<Item>) {
 pub fn sync_with(store: &Store, server: &str, send: &mut dyn FnMut(&SyncRequest) -> Result<SyncResponse, String>) -> Result<Report, String> {
     let mut report = Report::default();
     for _ in 0..3 {
-        let (since, push, questions, approvals) = {
+        let (since, push, recs) = {
             let st = ClientState::load(store, server);
             let board = store.load()?;
-            let (q, a) = st.pending_records(&board);
-            (st.last_seq, st.pending_push(&board), q, a)
+            (st.last_seq, st.pending_push(&board), st.pending_records(&board))
         };
-        let resp = send(&SyncRequest { since, push: push.clone(), questions: questions.clone(), approvals: approvals.clone() })?;
+        let resp = send(&SyncRequest {
+            since,
+            push: push.clone(),
+            questions: recs.questions.clone(),
+            approvals: recs.approvals.clone(),
+            agents: recs.agents.clone(),
+            runs: recs.runs.clone(),
+            agent_settings: recs.agent_settings.clone(),
+        })?;
         let more = store.modify_if_changed(|b| {
             let mut st = ClientState::load(store, server);
-            let more_records = st.absorb_records(b, &questions, &approvals, &resp);
+            let more_records = st.absorb_records(b, &recs, &resp);
             let more = st.absorb(b, &push, &resp, &mut report) || more_records;
             st.last_sync = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             st.last_error.clear();
@@ -587,6 +681,9 @@ pub fn sync_with(store: &Store, server: &str, send: &mut dyn FnMut(&SyncRequest)
         if !more {
             break;
         }
+    }
+    if let Ok(b) = store.load() {
+        agents::write_mirrors(&store.dir, &b);
     }
     Ok(report)
 }

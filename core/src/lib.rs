@@ -2,6 +2,7 @@
 //! format, the data file, the watch lists, the editing operations, the tools
 //! offered to agent sessions, the stdio MCP server and two-way sync.
 
+pub mod agents;
 pub mod commands;
 pub mod inbox;
 pub mod lists;

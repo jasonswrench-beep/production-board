@@ -24,6 +24,7 @@
       <button class="btn primary" id="add" type="button">Add item</button>
       <button class="btn" id="assist-toggle" type="button" aria-pressed="false" aria-controls="assist">Assistant</button>
       <button class="btn quiet syncpill" id="sync-pill" type="button" hidden><span class="dot" aria-hidden="true"></span><span id="sync-text">Synced</span></button>
+      <button class="btn quiet" id="open-agents" type="button">Agents</button>
       <button class="btn quiet" id="open-settings" type="button">Settings</button>
       <button class="btn quiet" id="web-signout" type="button" hidden>Sign out</button>
     </div>
@@ -157,6 +158,45 @@
     <p class="msg" id="r-msg" hidden></p>
     <div class="actions"><button class="btn primary" type="submit">Continue</button><button class="btn quiet" type="button" id="r-cancel">Cancel</button></div>
   </form>
+</dialog>
+
+<dialog id="gdlg" aria-labelledby="g-h">
+  <div class="dform gform">
+    <h2 id="g-h">Agents</h2>
+    <p class="hint">Helper agents run on the server, on a schedule or when you ask. Each sees only its tracks, uses only the board tools it's given, and can never send, post, pay for or delete anything outside the board.</p>
+    <p class="hint" id="g-web-note" hidden>Agents are set up and changed in the desktop app. Here you can see them and start a run.</p>
+
+    <div class="set">
+      <h3>Spending</h3>
+      <p class="gspent" id="g-spent"></p>
+      <div class="gmeter" aria-hidden="true"><div id="g-bar"></div></div>
+      <div class="f"><label for="g-cap">Monthly cap for all agents together ($)</label>
+        <p class="hint">No run starts once this month's runs reach it; Waiting on you says so. Each run is also capped. Costs are the runner's estimates, so also set a monthly limit in your API account.</p>
+        <div class="inline"><input id="g-cap" type="number" min="0" step="1"><button class="btn small" type="button" id="g-cap-save">Save cap</button></div>
+      </div>
+    </div>
+
+    <div class="set" id="g-key">
+      <h3>API key</h3>
+      <p class="hint" id="g-key-state">Checking the runner…</p>
+      <div class="f"><label for="g-key-in">Key for the agents</label>
+        <p class="hint">Billed by use, separately from any plan. It's sent to the server once over the encrypted connection, kept only by the runner and in this computer's credential store, and never shown again.</p>
+        <div class="inline"><input id="g-key-in" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key"><button class="btn small" type="button" id="g-key-send">Send to the runner</button><button class="btn small quiet danger" type="button" id="g-key-clear">Remove key</button></div>
+      </div>
+      <p class="msg" id="g-key-msg" hidden></p>
+    </div>
+
+    <div class="set">
+      <h3>Agents</h3>
+      <ul class="glist" id="g-list"></ul>
+      <div class="inline">
+        <button class="btn small" type="button" id="g-setup" hidden>Set up the weekly summary helper</button>
+        <button class="btn small quiet" type="button" id="g-new" hidden>New agent</button>
+      </div>
+      <p class="msg" id="g-msg" hidden></p>
+    </div>
+    <div class="actions"><button class="btn" type="button" id="g-close">Close</button></div>
+  </div>
 </dialog>
 
 <dialog id="sdlg" aria-labelledby="s-h">

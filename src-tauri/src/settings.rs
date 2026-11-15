@@ -8,6 +8,8 @@ pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 const KEY_SERVICE: &str = "Production Board";
 const KEY_USER: &str = "model-api-key";
 const SYNC_USER: &str = "sync-access-key";
+/// The API key the helper agents use, kept here as well as with the runner.
+const AGENTS_USER: &str = "agents-api-key";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
@@ -81,6 +83,21 @@ pub fn sync_config() -> Option<(String, String)> {
         return None;
     }
     get_sync_key().map(|k| (server, k))
+}
+
+pub fn set_agents_key(key: &str) -> Result<(), String> {
+    entry_for(AGENTS_USER)?.set_password(key.trim()).map_err(|e| format!("Couldn't store the key: {e}"))
+}
+
+pub fn has_agents_key() -> bool {
+    entry_for(AGENTS_USER).ok().and_then(|e| e.get_password().ok()).is_some_and(|k| !k.trim().is_empty())
+}
+
+pub fn clear_agents_key() -> Result<(), String> {
+    match entry_for(AGENTS_USER)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("Couldn't remove the key: {e}")),
+    }
 }
 
 pub fn set_key(key: &str) -> Result<(), String> {

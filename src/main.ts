@@ -10,6 +10,7 @@ import { call, $, el, errText, lsGet, lsSet, isWeb, onBoardChanged, type Item, t
 import { setupAssistant } from "./assistant";
 import { setupSettings } from "./settings";
 import { setupSync } from "./sync";
+import { setupAgents, setAgents, type AgentsPayload } from "./agents";
 import { setupInbox, setRecords, renderWaiting, renderCardWaiting, waitingCount, type QuestionRec, type ApprovalRec } from "./inbox";
 
 type Stage = [string, string];
@@ -311,9 +312,10 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const r = await call<{ projects: Item[]; summary: Summary; exists: boolean; questions?: QuestionRec[]; approvals?: ApprovalRec[] }>("load_board");
+    const r = await call<{ projects: Item[]; summary: Summary; exists: boolean; questions?: QuestionRec[]; approvals?: ApprovalRec[]; agents?: AgentsPayload }>("load_board");
     state.projects = r.projects; state.summary = r.summary; state.exists = r.exists; state.loaded = true;
     setRecords(r.questions, r.approvals);
+    setAgents(r.agents);
     if (current && $<HTMLDialogElement>("dlg").open) renderCardWaiting(current.id);
     if (!r.exists) { setStatus(""); await showWelcome(); }
     else setStatus(state.projects.length ? "" : "No projects on the board yet. Use Add item to put the first one on.");
@@ -566,6 +568,7 @@ async function boot() {
   catch (e) { setStatus("The app couldn't start its data layer: " + errText(e), true); return; }
   info.tracks.forEach((t) => { TRACKS[t.key] = { label: t.label, short: t.short, stages: t.stages }; });
   ORDER = info.tracks.map((t) => t.key);
+  setupAgents({ refresh, tracks: () => info.tracks.map((t) => ({ key: t.key, label: t.label })) });
   loadHidden();
   const saved = lsGet("pb-filter"); if (saved && (saved === "all" || TRACKS[saved])) state.filter = saved;
   if (lsGet("pb-view") === "calendar") { state.view = "calendar"; $("v-board").setAttribute("aria-pressed", "false"); $("v-cal").setAttribute("aria-pressed", "true"); }

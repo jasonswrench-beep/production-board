@@ -142,8 +142,8 @@ fn edit_then_approve_and_expiry() {
 #[test]
 fn limited_keys_stay_in_their_tracks() {
     let (_w, pc) = setup();
-    let software = Scope { read_only: false, tracks: Some(vec!["software".into()]) };
-    let reader = Scope { read_only: true, tracks: None };
+    let software = Scope { read_only: false, tracks: Some(vec!["software".into()]), ..Default::default() };
+    let reader = Scope { read_only: true, tracks: None, ..Default::default() };
     // A read-only key can check answers but not ask.
     assert!(call(&pc, reader, "ask_owner", json!({"question": "x", "from": "y"})).unwrap_err().contains("only read"));
     // A track-limited key must name a card, and only one on its tracks.

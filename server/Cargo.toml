@@ -1,6 +1,6 @@
 [package]
 name = "production-board-server"
-version = "1.6.0"
+version = "1.7.0"
 description = "The board on a server: sync hub, web page and remote agent tools"
 authors = ["Jason S. Wrench"]
 edition = "2021"
