@@ -26,12 +26,17 @@
 //!                   reads the agents, records runs and receives its keys
 //!   web sign-in     the web page and its board commands
 //!
-//! The agents' API key never touches the disk here. The desktop sends it
-//! once; it waits in memory until the runner confirms it has it.
+//! The agents' keys (the model API key and the social scheduler's key) never
+//! touch the disk here. The desktop sends each once; it waits in memory
+//! until the runner confirms it has it.
+//!
+//! Images for posts are stored in the data folder's media/ directory, named
+//! by their SHA-256, and served only to signed-in browsers, the main key and
+//! the runner.
 
 mod keys;
 
-use board_core::{agents, commands, inbox};
+use board_core::{agents, commands, inbox, media};
 use board_core::store::{read_board_file, Store};
 use board_core::sync::{Hub, SyncRequest};
 use board_core::tools::{Ctx, Scope};
@@ -73,6 +78,12 @@ struct RunnerStatus {
     /// The stamp of the last key hand-off the runner took in.
     api_key_stamp: String,
     last_error: String,
+    scheduler_key_set: bool,
+    scheduler_key_set_at: String,
+    scheduler_key_stamp: String,
+    /// The scheduler's connected accounts, as the runner last saw them.
+    scheduler_accounts: Vec<Value>,
+    scheduler_error: String,
 }
 
 #[derive(Default)]
@@ -80,6 +91,8 @@ struct Runner {
     status: RunnerStatus,
     /// A key waiting to reach the runner: Some(key) to set, None to remove.
     pending: Option<(String, Option<String>)>,
+    /// The same for the social scheduler's key.
+    pending_scheduler: Option<(String, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -223,6 +236,11 @@ impl App {
             "apiKeySetAt": r.status.api_key_set_at,
             "keyWaiting": r.pending.is_some(),
             "lastError": r.status.last_error,
+            "schedulerKeySet": r.status.scheduler_key_set,
+            "schedulerKeySetAt": r.status.scheduler_key_set_at,
+            "schedulerKeyWaiting": r.pending_scheduler.is_some(),
+            "schedulerAccounts": r.status.scheduler_accounts,
+            "schedulerError": r.status.scheduler_error,
         })
     }
 
@@ -426,6 +444,10 @@ fn route(app: &App, req: &Req) -> Reply {
         };
     }
     if let Some(rest) = p.strip_prefix("/api/runner/") {
+        if rest == "media" && matches!(caller, Who::Runner) && req.method == Method::Post {
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            return serve_media(app, v.get("id").and_then(Value::as_str).unwrap_or(""));
+        }
         return match (caller, &req.method) {
             (Who::Runner, Method::Post) => runner_api(app, req, rest),
             (Who::Runner, _) => Reply::error(405, "Use POST."),
@@ -539,10 +561,27 @@ fn api(app: &App, req: &Req, rest: &str, caller: &Who) -> Reply {
                 if app.runner_hash.is_none() {
                     return Err("The agent runner isn't set up on this server yet.".into());
                 }
-                app.runner.lock().unwrap().pending = Some((agents::now_stamp(), if clear { None } else { Some(key) }));
+                let slot = (agents::now_stamp(), if clear { None } else { Some(key) });
+                {
+                    let mut r = app.runner.lock().unwrap();
+                    match v.get("kind").and_then(Value::as_str).unwrap_or("model") {
+                        "scheduler" => r.pending_scheduler = Some(slot),
+                        "model" => r.pending = Some(slot),
+                        _ => return Err("Unknown kind of key.".into()),
+                    }
+                }
                 Ok(app.runner_status_json())
             }
             (Method::Post, "agents/status") => Ok(app.runner_status_json()),
+            (Method::Post, "media/upload") if by_key || matches!(caller, Who::Browser(true)) => {
+                let place = if by_key { "desktop" } else { "web" };
+                let name = pct_decode(req.header("X-Name").unwrap_or(""));
+                let tags: Vec<String> = pct_decode(req.header("X-Tags").unwrap_or("")).split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                let m = store_media(app, &req.body, &name, &tags, place)?;
+                Ok(serde_json::to_value(m).unwrap())
+            }
+            (Method::Post, "media/upload") => Err("reauth".into()),
+            (Method::Get, m) if m.starts_with("media/") => Err(format!("media:{}", &m[6..])),
             (Method::Post, "keys/create") if by_key => {
                 let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
                 let (entry, key) = app.keys.lock().unwrap().create(&v, &board_core::today())?;
@@ -576,6 +615,7 @@ fn api(app: &App, req: &Req, rest: &str, caller: &Who) -> Reply {
         Ok(v) => Reply::json(200, v),
         Err(e) if e == "not-found" => Reply::error(404, "Not found."),
         Err(e) if e == "reauth" => Reply::json(401, json!({"error": "For safety, enter the web password again before answering or approving.", "reauth": true})),
+        Err(e) if e.starts_with("media:") => serve_media(app, &e[6..]),
         Err(e) if e == "use-export" => match commands::export_json(&app.store) {
             Ok(text) => Reply { status: 200, body: text.into_bytes(), ctype: "application/json; charset=utf-8", headers: vec![("Content-Disposition".into(), format!("attachment; filename=\"production-board-export-{}.json\"", board_core::today()))] },
             Err(e) => Reply::error(500, &e),
@@ -607,8 +647,8 @@ fn call(app: &App, cmd: &str, a: &Value, fresh: bool) -> Result<Value, String> {
             commands::delete_item(&app.store, &s("id"))?;
             Value::Null
         }
-        "answer_question" | "decide_approval" | "run_agent" if !fresh => return Err("reauth".into()),
-        "run_agent" => commands::agent_command(&app.store, cmd, a, "web")?,
+        "answer_question" | "decide_approval" | "run_agent" | "set_approval_images" | "update_media" | "remove_media" if !fresh => return Err("reauth".into()),
+        "run_agent" | "set_approval_images" | "update_media" | "remove_media" => commands::agent_command(&app.store, cmd, a, "web")?,
         c if commands::AGENT_COMMANDS.contains(&c) => return Err("Agent settings are changed in the desktop app.".into()),
         "agent_status" => app.runner_status_json(),
         "answer_question" => {
@@ -641,15 +681,24 @@ fn runner_api(app: &App, req: &Req, rest: &str) -> Reply {
                     api_key_set_at: s("apiKeySetAt"),
                     api_key_stamp: s("apiKeyStamp"),
                     last_error: s("lastError"),
+                    scheduler_key_set: v.get("schedulerKeySet").and_then(Value::as_bool).unwrap_or(false),
+                    scheduler_key_set_at: s("schedulerKeySetAt"),
+                    scheduler_key_stamp: s("schedulerKeyStamp"),
+                    scheduler_accounts: vec![],
+                    scheduler_error: s("schedulerError"),
                 };
-                let api_key = {
+                let (api_key, sched_key) = {
                     let mut r = app.runner.lock().unwrap();
                     if r.pending.as_ref().is_some_and(|(stamp, _)| *stamp == status.api_key_stamp) {
                         r.pending = None;
                     }
-                    r.status = status;
+                    if r.pending_scheduler.as_ref().is_some_and(|(stamp, _)| *stamp == status.scheduler_key_stamp) {
+                        r.pending_scheduler = None;
+                    }
+                    let accounts = std::mem::take(&mut r.status.scheduler_accounts);
+                    r.status = RunnerStatus { scheduler_accounts: if status.scheduler_key_set { accounts } else { vec![] }, ..status };
                     let _ = std::fs::write(app.runner_file(), serde_json::to_string_pretty(&r.status).unwrap());
-                    r.pending.clone()
+                    (r.pending.clone(), r.pending_scheduler.clone())
                 };
                 let have: HashMap<String, String> = v.get("have").and_then(|h| serde_json::from_value(h.clone()).ok()).unwrap_or_default();
                 let board = app.store.load()?;
@@ -665,15 +714,39 @@ fn runner_api(app: &App, req: &Req, rest: &str) -> Reply {
                     })?;
                     hub.reconcile()?;
                 }
-                let mut out = agents::runner_view(&app.store.load()?);
+                let board = app.store.load()?;
+                let mut out = agents::runner_view(&board);
+                out["sends"] = json!(inbox::runner_sends(&board));
                 out["newKeys"] = Value::Object(new_keys.into_iter().map(|(aid, kid, key)| (aid, json!({"keyId": kid, "key": key}))).collect());
-                if let Some((stamp, key)) = api_key {
-                    out["apiKey"] = match key {
-                        Some(k) => json!({"stamp": stamp, "set": k}),
-                        None => json!({"stamp": stamp, "clear": true}),
-                    };
+                let hand = |p: Option<(String, Option<String>)>| p.map(|(stamp, key)| match key {
+                    Some(k) => json!({"stamp": stamp, "set": k}),
+                    None => json!({"stamp": stamp, "clear": true}),
+                });
+                if let Some(k) = hand(api_key) {
+                    out["apiKey"] = k;
+                }
+                if let Some(k) = hand(sched_key) {
+                    out["schedulerKey"] = k;
                 }
                 Ok(out)
+            }
+            "report" => {
+                app.store.modify(|b| inbox::runner_report(b, &s("id"), &s("event"), &s("result"), &s("externalId"), &s("url")))?;
+                hub.reconcile()?;
+                Ok(json!({"ok": true}))
+            }
+            "accounts" => {
+                let list: Vec<Value> = v.get("accounts").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().take(100).map(|a| json!({
+                    "id": a.get("id").and_then(Value::as_str).unwrap_or(""),
+                    "platform": a.get("platform").and_then(Value::as_str).unwrap_or(""),
+                    "displayName": a.get("displayName").and_then(Value::as_str).unwrap_or(""),
+                    "username": a.get("username").and_then(Value::as_str).unwrap_or(""),
+                    "status": a.get("status").and_then(Value::as_str).unwrap_or(""),
+                })).collect();
+                let mut r = app.runner.lock().unwrap();
+                r.status.scheduler_accounts = list;
+                let _ = std::fs::write(app.runner_file(), serde_json::to_string_pretty(&r.status).unwrap());
+                Ok(json!({"ok": true}))
             }
             "run" => {
                 app.store.modify(|b| agents::runner_record(b, v.get("run").unwrap_or(&Value::Null)))?;
@@ -706,6 +779,66 @@ fn runner_api(app: &App, req: &Req, rest: &str) -> Reply {
         Ok(v) => Reply::json(200, v),
         Err(e) if e == "not-found" => Reply::error(404, "Not found."),
         Err(e) => Reply::error(400, &e),
+    }
+}
+
+/// Undo %XX escapes, as the page sends names in headers.
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(x) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                out.push(x);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Keep an uploaded image and add it to the library.
+fn store_media(app: &App, bytes: &[u8], name: &str, tags: &[String], place: &str) -> Result<media::MediaItem, String> {
+    if bytes.len() > media::MAX_BYTES {
+        return Err(format!("That image is too large. The most is {} MB.", media::MAX_BYTES / (1024 * 1024)));
+    }
+    let (mime, ext) = media::sniff(bytes).ok_or("That isn't a PNG, JPEG, WebP or GIF image.")?;
+    let sha = hex(&sha256(bytes));
+    let dir = app.store.dir.join("media");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't store the image: {e}"))?;
+    let path = dir.join(format!("{sha}.{ext}"));
+    if !path.is_file() {
+        let tmp = dir.join(format!("{sha}.tmp"));
+        std::fs::write(&tmp, bytes).map_err(|e| format!("Couldn't store the image: {e}"))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("Couldn't store the image: {e}"))?;
+    }
+    let mut hub = app.hub.lock().unwrap();
+    let m = app.store.modify(|b| media::add(b, &sha, ext, mime, bytes.len() as u64, name, tags, place))?;
+    hub.reconcile()?;
+    Ok(m)
+}
+
+/// One library image, by id.
+fn serve_media(app: &App, id: &str) -> Reply {
+    let Ok(b) = app.store.load() else { return Reply::error(500, "Couldn't read the board.") };
+    let Some(m) = b.media.iter().find(|m| m.id == id) else { return Reply::error(404, "Not found.") };
+    if !media::safe_file(&m.file) {
+        return Reply::error(404, "Not found.");
+    }
+    let ctype: &'static str = match m.file.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("jpg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => return Reply::error(404, "Not found."),
+    };
+    match std::fs::read(app.store.dir.join("media").join(&m.file)) {
+        Ok(data) => Reply { status: 200, body: data, ctype, headers: vec![("Cache-Control".into(), "private, max-age=86400".into())] },
+        Err(_) => Reply::error(404, "Not found."),
     }
 }
 
@@ -781,7 +914,7 @@ fn main() {
     let keys = Mutex::new(keys::Keys::load(&store.dir));
     let runner_hash = std::env::var("PB_RUNNER_SHA256").ok().and_then(|h| unhex(&h));
     let status: RunnerStatus = std::fs::read_to_string(store.dir.join("runner-status.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let runner = Mutex::new(Runner { status, pending: None });
+    let runner = Mutex::new(Runner { status, pending: None, pending_scheduler: None });
     let app = Arc::new(App { hub: Mutex::new(hub), store, web_dir, key_hash, keys, auth: Mutex::new(Auth::default()), runner_hash, runner });
     app.load_sessions();
     let server = match Server::http(&listen) {

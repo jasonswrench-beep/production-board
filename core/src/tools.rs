@@ -31,6 +31,8 @@ pub struct Scope {
     pub write_tracks: Option<Vec<String>>,
     /// Accounts it may ask approval to act on; None means any.
     pub accounts: Option<Vec<String>>,
+    /// Image tags it may use; None means every image.
+    pub media_tags: Option<Vec<String>>,
 }
 
 impl Scope {
@@ -38,7 +40,7 @@ impl Scope {
         Scope::default()
     }
     pub fn is_full(&self) -> bool {
-        !self.read_only && self.tracks.is_none() && self.write_cards.is_none() && self.tools.is_none() && self.write_tracks.is_none() && self.accounts.is_none()
+        !self.read_only && self.tracks.is_none() && self.write_cards.is_none() && self.tools.is_none() && self.write_tracks.is_none() && self.accounts.is_none() && self.media_tags.is_none()
     }
     pub fn offers(&self, tool: &str) -> bool {
         (!self.read_only || READ_TOOLS.contains(&tool)) && self.tools.as_ref().is_none_or(|t| t.iter().any(|x| x == tool))
@@ -75,7 +77,7 @@ impl Scope {
 }
 
 /// Tools that only read the board.
-pub const READ_TOOLS: &[&str] = &["board_summary", "list_items", "get_item", "list_tracks", "get_answers"];
+pub const READ_TOOLS: &[&str] = &["board_summary", "list_items", "get_item", "list_tracks", "get_answers", "list_media"];
 
 pub struct ToolDef {
     pub name: &'static str,
@@ -205,8 +207,17 @@ pub fn tool_defs(staged: bool) -> Vec<ToolDef> {
                 "tool": {"type": "string", "description": "What would be done, in plain words, e.g. \"schedule a post\""},
                 "account": {"type": "string", "description": "Where it would happen, e.g. which account or address"},
                 "text": {"type": "string", "description": "The full text exactly as it would go out"},
-                "when": {"type": "string", "description": "When it would happen"}
+                "when": {"type": "string", "description": "When it would happen, in words for the owner, e.g. \"Tue Nov 17, 9:00 AM\""},
+                "at": {"type": "string", "description": "The exact date and time with offset, e.g. 2026-11-17T09:00:00-05:00. Required for tool \"schedule post\""},
+                "images": {"type": "array", "items": {"type": "string"}, "description": "Up to 4 image ids from list_media to go with it"}
             }, "required": ["id", "from", "tool", "text"]}),
+        });
+        v.push(ToolDef {
+            name: "list_media",
+            description: "List the images in the board's library that you may use with a post: id, name and tags (such as the pen name). Optionally only those with one tag.".into(),
+            schema: json!({"type": "object", "properties": {
+                "tag": {"type": "string", "description": "Only images with this tag"}
+            }}),
         });
     }
     if staged {
@@ -393,8 +404,16 @@ impl Ctx {
             "request_approval" => {
                 let card = self.resolve(&s("id").unwrap_or_default())?;
                 self.check_writable(&card)?;
-                let action = Action { tool: s("tool").unwrap_or_default(), account: s("account").unwrap_or_default(), text: s("text").unwrap_or_default(), when: s("when").unwrap_or_default() };
+                let action = Action { tool: s("tool").unwrap_or_default(), account: s("account").unwrap_or_default(), text: s("text").unwrap_or_default(), when: s("when").unwrap_or_default(), at: s("at").unwrap_or_default(), images: model::str_list(a.get("images")) };
                 self.scope.check_account(&action.account)?;
+                if !action.images.is_empty() {
+                    let b = self.store.load()?;
+                    for i in &action.images {
+                        if !crate::media::visible(&b, self.scope.media_tags.as_ref()).any(|m| m.id == *i) {
+                            return Err(format!("You can't use image \"{i}\". Use list_media to see the ones you can."));
+                        }
+                    }
+                }
                 let from = s("from").unwrap_or_default();
                 let ap = self.store.modify(|b| inbox::request(b, &card, &from, action.clone()))?;
                 Ok(format!("Waiting for approval. Approval id: {}. It expires {} unless he extends it. Check his decision with get_answers.", ap.id, ap.expires_at))
@@ -412,6 +431,15 @@ impl Ctx {
                 let qs: Vec<Value> = full.questions.iter().filter(|q| visible(&q.card_id) && wanted(&q.id, &q.from)).map(|q| inbox::question_json(q, &full)).collect();
                 let aps: Vec<Value> = full.approvals.iter().filter(|x| visible(&x.card_id) && wanted(&x.id, &x.from)).map(|x| inbox::approval_json(x, &full)).collect();
                 Ok(serde_json::to_string_pretty(&json!({"questions": qs, "approvals": aps})).unwrap())
+            }
+            "list_media" => {
+                let b = self.store.load()?;
+                let tag = s("tag").map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty());
+                let rows: Vec<Value> = crate::media::visible(&b, self.scope.media_tags.as_ref())
+                    .filter(|m| tag.as_ref().is_none_or(|t| m.tags.iter().any(|x| x.to_lowercase() == *t)))
+                    .map(|m| json!({"id": m.id, "name": m.name, "tags": m.tags}))
+                    .collect();
+                Ok(serde_json::to_string_pretty(&json!({"count": rows.len(), "images": rows})).unwrap())
             }
             "remove_item" if self.staged.is_some() => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;

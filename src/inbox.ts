@@ -3,6 +3,7 @@
 // The same code runs in the desktop window and on the web board.
 
 import { $, call, el, errText, isWeb } from "./shared";
+import { pickImages, setReauth, thumb } from "./media";
 
 export interface QuestionRec {
   id: string; card: string; cardId: string; from: string; question: string; choices: string[];
@@ -10,9 +11,10 @@ export interface QuestionRec {
 }
 export interface ApprovalRec {
   id: string; card: string; cardId: string; from: string;
-  action: { tool: string; account: string; text: string; when: string };
-  finalText: string; edited: boolean; status: "open" | "approved" | "declined" | "expired";
+  action: { tool: string; account: string; text: string; when: string; at?: string };
+  finalText: string; edited: boolean; status: "open" | "approved" | "declined" | "expired" | "sending" | "done" | "failed";
   note: string; createdAt: string; expiresAt: string; decidedAt: string; decidedWhere: string;
+  images?: string[]; imagesEdited?: boolean; result?: string; postedUrl?: string;
 }
 
 interface Hooks { openCard: (id: string) => void; refresh: () => Promise<void> }
@@ -26,7 +28,7 @@ const modes = new Map<string, "edit" | "decline">();
 
 export function setupInbox(h: Hooks) {
   hooks = h;
-  if (isWeb) setupReauth();
+  if (isWeb) { setupReauth(); setReauth(askPassword); }
 }
 
 export function setRecords(q: QuestionRec[] | undefined, a: ApprovalRec[] | undefined) {
@@ -157,6 +159,11 @@ function approvalEntry(a: ApprovalRec, inCard: boolean) {
   } else {
     const t = el("p", "wtext", a.finalText); li.appendChild(t);
     if (a.edited) li.appendChild(el("p", "hint", "You edited this text; the edited version is what would go out."));
+    const imgs = a.images ?? [];
+    if (imgs.length) {
+      const row = el("div", "wimgs"); imgs.forEach((id) => row.appendChild(thumb(id))); li.appendChild(row);
+    }
+    if (a.imagesEdited) li.appendChild(el("p", "hint", imgs.length ? "You chose these images." : "You removed the images."));
     if (mode === "decline") {
       const box = draftBox(key, "A note for the asker (optional)");
       li.appendChild(box);
@@ -167,6 +174,16 @@ function approvalEntry(a: ApprovalRec, inCard: boolean) {
     } else {
       row.appendChild(btn("Approve", "primary", (b) => void run("approve", "", b)));
       row.appendChild(btn("Edit", "", () => { modes.set(key, "edit"); void hooks.refresh(); }));
+      row.appendChild(btn(imgs.length ? "Images (" + imgs.length + ")" : "Add image", "", async (b) => {
+        const ids = await pickImages(imgs, "Choose up to 4 images to go with this post. What you approve is the text with these images.");
+        if (ids == null) return;
+        b.disabled = true; msg.hidden = true;
+        try {
+          if (isWeb) await act("set_approval_images", { id: a.id, images: ids });
+          else await call("agent_command", { cmd: "set_approval_images", args: { id: a.id, images: ids } });
+          await hooks.refresh();
+        } catch (e) { msg.textContent = errText(e); msg.hidden = false; b.disabled = false; }
+      }));
       row.appendChild(btn("Decline", "quiet danger", () => { modes.set(key, "decline"); void hooks.refresh(); }));
     }
   }
@@ -218,8 +235,11 @@ export function renderCardWaiting(cardId: string | null) {
     const done: { at: string; li: HTMLElement }[] = [];
     questions.filter((q) => q.cardId === cardId && q.status === "answered").forEach((q) =>
       done.push({ at: q.answeredAt, li: settledEntry(q.question, "Answered " + place(q.answeredWhere) + ", " + when(q.answeredAt) + ": " + q.answer) }));
-    approvals.filter((a) => a.cardId === cardId && (a.status === "approved" || a.status === "declined")).forEach((a) =>
-      done.push({ at: a.decidedAt, li: settledEntry(a.finalText, (a.status === "approved" ? "Approved " : "Declined ") + place(a.decidedWhere) + ", " + when(a.decidedAt) + (a.note ? ". Note: " + a.note : "")) }));
+    approvals.filter((a) => a.cardId === cardId && a.status !== "open" && a.status !== "expired").forEach((a) => {
+      const decided = (a.status === "declined" ? "Declined " : "Approved ") + place(a.decidedWhere) + ", " + when(a.decidedAt) + (a.note ? ". Note: " + a.note : "");
+      const after = a.status === "sending" ? " Being sent now." : a.status === "done" ? " " + (a.result || "Scheduled.") + (a.postedUrl ? " Posted: " + a.postedUrl : "") : a.status === "failed" ? " Not sent: " + (a.result || "it failed.") : "";
+      done.push({ at: a.decidedAt, li: settledEntry(a.finalText, decided + "." + after) });
+    });
     done.sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, 3).forEach((d) => ol.appendChild(d.li));
     $("d-wait-h").textContent = items.length ? "Waiting on you" : "Recent answers and approvals";
     box.hidden = !ol.childNodes.length;

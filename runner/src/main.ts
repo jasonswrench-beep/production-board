@@ -4,17 +4,24 @@
 // the board. It holds the secrets (the API key and each agent's board key)
 // in one file only it can read.
 //
+// It is also the one program that carries out an approved action: a post the
+// owner approved goes to the social scheduler, once, exactly as approved, for
+// its approved time (see sendApproved). Nothing else outside the board is
+// ever done.
+//
 // Settings, from the environment:
-//   BOARD_URL         the board server, e.g. http://production-board:8080
-//   RUNNER_KEY_FILE   a file holding the runner's own key for the board
-//   DATA_DIR          where secrets.json is kept (default /data)
+//   BOARD_URL          the board server, e.g. http://production-board:8080
+//   RUNNER_KEY_FILE    a file holding the runner's own key for the board
+//   DATA_DIR           where secrets.json is kept (default /data)
+//   SCHEDULER_API_URL  the social scheduler's API address
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runAgent } from "./agent.js";
 import { type Agent, budgetFor, dueSlot, type Run, stamp } from "./plan.js";
+import { type SchedAccount, Scheduler } from "./scheduler.js";
 
-const VERSION = "1.8.0";
+const VERSION = "1.9.0";
 const POLL_MS = 30_000;
 
 interface Secrets {
@@ -24,6 +31,15 @@ interface Secrets {
   agentKeys: Record<string, { keyId: string; key: string }>;
   /** Cap notices already posted, so each is posted once a month. */
   notices: string[];
+  schedulerKey?: string;
+  schedulerKeySetAt?: string;
+  schedulerKeyStamp?: string;
+}
+
+/** An approved post, as the board lists it for the runner. */
+interface Send {
+  id: string; cardId: string; from: string; account: string; at: string; text: string; images: string[];
+  status: "approved" | "sending" | "done"; externalId: string;
 }
 
 interface View {
@@ -33,9 +49,14 @@ interface View {
   month: string;
   newKeys: Record<string, { keyId: string; key: string }>;
   apiKey?: { stamp: string; set?: string; clear?: boolean };
+  schedulerKey?: { stamp: string; set?: string; clear?: boolean };
+  sends?: Send[];
 }
 
-export interface Config { boardUrl: string; runnerKey: string; dataDir: string; apiBaseUrl?: string; once?: boolean }
+export interface Config { boardUrl: string; runnerKey: string; dataDir: string; apiBaseUrl?: string; once?: boolean; schedulerUrl?: string; fetchImpl?: typeof fetch }
+
+const ACCOUNTS_EVERY_MS = 60 * 60 * 1000;
+const STATUS_EVERY_MS = 10 * 60 * 1000;
 
 const log = (s: string) => console.log(`${new Date().toISOString()} ${s}`);
 
@@ -44,6 +65,10 @@ export class Runner {
   private lastError = "";
   private busy = false;
   private started = false;
+  private schedulerError = "";
+  private accounts: SchedAccount[] | null = null;
+  private accountsAt = 0;
+  private checkedAt = new Map<string, number>();
 
   constructor(private c: Config) {
     mkdirSync(c.dataDir, { recursive: true });
@@ -71,7 +96,7 @@ export class Runner {
   }
 
   private async post<T>(path: string, body: unknown): Promise<T> {
-    const r = await fetch(`${this.c.boardUrl}/api/runner/${path}`, {
+    const r = await (this.c.fetchImpl ?? fetch)(`${this.c.boardUrl}/api/runner/${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.c.runnerKey}` },
       body: JSON.stringify(body),
@@ -93,6 +118,8 @@ export class Runner {
     const v = await this.post<View>("poll", {
       version: VERSION, have, lastError: this.lastError,
       apiKeySet: !!this.secrets.apiKey, apiKeySetAt: this.secrets.apiKeySetAt ?? "", apiKeyStamp: this.secrets.apiKeyStamp ?? "",
+      schedulerKeySet: !!this.secrets.schedulerKey, schedulerKeySetAt: this.secrets.schedulerKeySetAt ?? "", schedulerKeyStamp: this.secrets.schedulerKeyStamp ?? "",
+      schedulerError: this.schedulerError,
     });
     let changed = false;
     if (v.apiKey && v.apiKey.stamp !== this.secrets.apiKeyStamp) {
@@ -106,6 +133,21 @@ export class Runner {
         log("removed the API key");
       }
       this.secrets.apiKeyStamp = v.apiKey.stamp;
+      changed = true;
+    }
+    if (v.schedulerKey && v.schedulerKey.stamp !== this.secrets.schedulerKeyStamp) {
+      if (v.schedulerKey.set) {
+        this.secrets.schedulerKey = v.schedulerKey.set;
+        this.secrets.schedulerKeySetAt = stamp(now);
+        log("received the scheduler key");
+      } else {
+        delete this.secrets.schedulerKey;
+        this.secrets.schedulerKeySetAt = "";
+        log("removed the scheduler key");
+      }
+      this.secrets.schedulerKeyStamp = v.schedulerKey.stamp;
+      this.accounts = null;
+      this.accountsAt = 0;
       changed = true;
     }
     for (const [aid, k] of Object.entries(v.newKeys ?? {})) {
@@ -127,6 +169,7 @@ export class Runner {
       }
     }
     if (this.busy) return;
+    await this.sendApproved(v, now);
 
     const queued = v.runs.filter((r) => r.status === "queued").sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
     let job: { run: Run; agent: Agent } | null = null;
@@ -187,6 +230,105 @@ export class Runner {
     await this.record({ ...base, status: r.status, startedAt, endedAt: stamp(new Date()), outcome: r.outcome, estCost: r.estCost, turns: r.turns, toolsUsed: r.toolsUsed });
   }
 
+  private scheduler(): Scheduler | null {
+    if (!this.secrets.schedulerKey) return null;
+    if (!this.c.schedulerUrl) {
+      this.schedulerError = "The runner has no scheduler address (SCHEDULER_API_URL).";
+      return null;
+    }
+    return new Scheduler(this.c.schedulerUrl, this.secrets.schedulerKey, this.c.fetchImpl ?? fetch);
+  }
+
+  private async report(id: string, event: string, extra: { result?: string; externalId?: string; url?: string } = {}) {
+    await this.post("report", { id, event, result: extra.result ?? "", externalId: extra.externalId ?? "", url: extra.url ?? "" });
+  }
+
+  /**
+   * The approval gate. For each post the owner approved: check it against
+   * the agent's own settings, mark it as being sent (so a crash can't send it
+   * twice), upload its images, schedule it, and report the result. A post
+   * already marked as being sent is never retried. Sent posts are checked
+   * now and then until they're published.
+   */
+  async sendApproved(v: View, now: Date) {
+    const sends = v.sends ?? [];
+    const s = this.scheduler();
+    if (!s) return;
+    // The account list is fetched as soon as there's a key, so the owner can
+    // choose where each agent's posts go before approving any.
+    try {
+      if (!this.accounts || now.getTime() - this.accountsAt > ACCOUNTS_EVERY_MS) {
+        this.accounts = await s.accounts();
+        this.accountsAt = now.getTime();
+        await this.post("accounts", { accounts: this.accounts });
+      }
+      this.schedulerError = "";
+    } catch (e) {
+      this.schedulerError = String((e as Error).message ?? e).slice(0, 300);
+      return;
+    }
+    if (!sends.length) return;
+    for (const p of sends) {
+      try {
+        if (p.status === "sending") {
+          await this.report(p.id, "failed", { result: "The runner stopped while sending this, so it may or may not be in the scheduler. Check there before approving it again." });
+          continue;
+        }
+        if (p.status === "done") {
+          const last = this.checkedAt.get(p.id) ?? 0;
+          if (now.getTime() - last < STATUS_EVERY_MS || Date.parse(p.at) > now.getTime()) continue;
+          this.checkedAt.set(p.id, now.getTime());
+          const st = await s.status(p.externalId);
+          if (st.status === "COMPLETED") await this.report(p.id, "posted", { url: st.url, result: "Published." });
+          else if (st.status === "FAILED" || st.status === "PARTIAL_FAILURE") await this.report(p.id, "post_failed", { result: st.error || st.status });
+          continue;
+        }
+        await this.sendOne(s, p, v, now);
+      } catch (e) {
+        log(`approval ${p.id}: ${String((e as Error).message ?? e)}`);
+      }
+    }
+  }
+
+  private async sendOne(s: Scheduler, p: Send, v: View, now: Date) {
+    const fail = (why: string) => this.report(p.id, "failed", { result: why });
+    const agent = v.agents.find((a) => a.name === p.from);
+    if (!agent) return fail(`No agent named "${p.from}" is on the board, so nothing was sent.`);
+    const accountId = agent.postTo?.[p.account];
+    if (!accountId) return fail(`No scheduler account is chosen for "${p.account}". Choose one under Agents, then ask for a new draft.`);
+    const acct = this.accounts?.find((a) => a.id === accountId);
+    if (!acct) return fail(`The scheduler account chosen for "${p.account}" isn't connected any more.`);
+    if (acct.status && acct.status !== "active") return fail(`The scheduler account for "${p.account}" needs reconnecting in the scheduler (${acct.status}).`);
+    const at = Date.parse(p.at);
+    if (isNaN(at) || at < now.getTime() + 5 * 60 * 1000) {
+      return fail("Its time had already passed when it was approved, so nothing was sent. Nothing ever goes out early or immediately.");
+    }
+    // From here on, a crash leaves it marked as being sent, never sent twice.
+    await this.report(p.id, "sending");
+    log(`approval ${p.id}: scheduling for ${p.account} at ${p.at}`);
+    try {
+      const urls: string[] = [];
+      for (const img of p.images) {
+        const r = await (this.c.fetchImpl ?? fetch)(`${this.c.boardUrl}/api/runner/media`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.c.runnerKey}` },
+          body: JSON.stringify({ id: img }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!r.ok) throw new Error(`the board couldn't give image ${img}`);
+        const mime = r.headers.get("Content-Type") ?? "image/png";
+        const ext = mime.split("/")[1]?.replace("jpeg", "jpg") ?? "png";
+        urls.push(await s.uploadImage(new Uint8Array(await r.arrayBuffer()), mime, `${img}.${ext}`));
+      }
+      const res = await s.schedule({ accountId, text: p.text, at: p.at, mediaUrls: urls, now: new Date() });
+      const when = new Date(at).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      await this.report(p.id, "scheduled", { externalId: res.postId, result: `Scheduled for ${when} Eastern on ${p.account}${urls.length ? `, with ${urls.length} image${urls.length > 1 ? "s" : ""}` : ""}.` });
+      log(`approval ${p.id}: scheduled as ${res.postId}`);
+    } catch (e) {
+      await fail(`Couldn't schedule it: ${String((e as Error).message ?? e)}`);
+    }
+  }
+
   async loop() {
     log(`agent runner ${VERSION} started; board at ${this.c.boardUrl}`);
     for (;;) {
@@ -214,6 +356,7 @@ function config(): Config {
     runnerKey: readFileSync(file, "utf8").trim(),
     dataDir: process.env.DATA_DIR ?? "/data",
     apiBaseUrl: process.env.TEST_API_BASE_URL || undefined,
+    schedulerUrl: process.env.SCHEDULER_API_URL || undefined,
     once: process.env.RUN_ONCE === "1",
   };
 }

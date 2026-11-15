@@ -40,6 +40,7 @@ pub struct KeyEntry {
     pub tools: Vec<String>,
     pub write_tracks: Vec<String>,
     pub accounts: Vec<String>,
+    pub media_tags: Vec<String>,
 }
 
 impl KeyEntry {
@@ -51,7 +52,7 @@ impl KeyEntry {
     }
 
     fn agent_scope(&self) -> board_core::agents::KeyScope {
-        board_core::agents::KeyScope { write: self.write, tracks: self.tracks.clone(), cards: self.cards.clone(), tools: self.tools.clone(), write_tracks: self.write_tracks.clone(), accounts: self.accounts.clone() }
+        board_core::agents::KeyScope { write: self.write, tracks: self.tracks.clone(), cards: self.cards.clone(), tools: self.tools.clone(), write_tracks: self.write_tracks.clone(), accounts: self.accounts.clone(), media_tags: self.media_tags.clone() }
     }
 
     /// The entry as shown to the owner: everything but the hash.
@@ -166,6 +167,7 @@ impl Keys {
                 tools: want.tools.clone(),
                 write_tracks: want.write_tracks.clone(),
                 accounts: want.accounts.clone(),
+                media_tags: want.media_tags.clone(),
             };
             out.push((a.id.clone(), entry.id.clone(), key));
             self.list.push(entry);

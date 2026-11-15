@@ -41,7 +41,7 @@ pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 
 /// Board tools an agent may be given. Anything outside the board isn't here.
 pub const AGENT_TOOLS: &[&str] = &[
-    "board_summary", "list_items", "get_item", "list_tracks", "get_answers",
+    "board_summary", "list_items", "get_item", "list_tracks", "get_answers", "list_media",
     "log_activity", "update_item", "move_item", "add_item", "ask_owner", "request_approval",
 ];
 
@@ -80,6 +80,11 @@ pub struct Agent {
     /// Accounts it may ask approval to act on (e.g. a pen name's pages);
     /// empty means any.
     pub accounts: Vec<String>,
+    /// For each of its accounts, the scheduler account an approved post goes
+    /// to. Set by the owner; an agent never chooses this.
+    pub post_to: std::collections::BTreeMap<String, String>,
+    /// Image library tags it may use (e.g. its pen name); empty means none.
+    pub media_tags: Vec<String>,
     /// Board tools it may use (see AGENT_TOOLS).
     pub tools: Vec<String>,
     pub instructions: String,
@@ -199,6 +204,9 @@ impl Agent {
         self.write_tracks = wt;
         self.accounts = self.accounts.iter().map(|a| clip(a, 120)).filter(|a| !a.is_empty()).take(20).collect();
         self.accounts.dedup();
+        let accts = self.accounts.clone();
+        self.post_to.retain(|k, v| accts.iter().any(|a| a == k) && !v.trim().is_empty() && v.len() <= 200);
+        self.media_tags = crate::media::clean_tags(&self.media_tags);
         let mut tools: Vec<String> = Vec::new();
         for t in AGENT_TOOLS {
             if self.tools.iter().any(|x| x == t) {
@@ -477,18 +485,19 @@ pub struct KeyScope {
     pub tools: Vec<String>,
     pub write_tracks: Vec<String>,
     pub accounts: Vec<String>,
+    pub media_tags: Vec<String>,
 }
 
 pub fn key_scope(a: &Agent) -> KeyScope {
     let write = a.tools.iter().any(|t| !crate::tools::READ_TOOLS.contains(&t.as_str()));
-    KeyScope { write, tracks: a.tracks.clone(), cards: a.write_cards.clone(), tools: a.tools.clone(), write_tracks: a.write_tracks.clone(), accounts: a.accounts.clone() }
+    KeyScope { write, tracks: a.tracks.clone(), cards: a.write_cards.clone(), tools: a.tools.clone(), write_tracks: a.write_tracks.clone(), accounts: a.accounts.clone(), media_tags: a.media_tags.clone() }
 }
 
 impl KeyScope {
     /// The board's tool scope for this access.
     pub fn scope(&self) -> crate::tools::Scope {
         let some = |v: &Vec<String>| if v.is_empty() { None } else { Some(v.clone()) };
-        crate::tools::Scope { read_only: !self.write, tracks: some(&self.tracks), write_cards: some(&self.cards), tools: Some(self.tools.clone()), write_tracks: some(&self.write_tracks), accounts: some(&self.accounts) }
+        crate::tools::Scope { read_only: !self.write, tracks: some(&self.tracks), write_cards: some(&self.cards), tools: Some(self.tools.clone()), write_tracks: some(&self.write_tracks), accounts: some(&self.accounts), media_tags: Some(self.media_tags.clone()) }
     }
 }
 

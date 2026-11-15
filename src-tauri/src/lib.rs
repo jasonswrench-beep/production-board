@@ -325,15 +325,19 @@ fn agent_command(app: AppHandle, state: State<AppState>, cmd: String, args: Valu
     Ok(out)
 }
 
-/// Send the agents' API key to the server, which hands it to the runner once.
-/// It's also kept in this computer's credential store, never in a file.
+/// Send a key to the server, which hands it to the runner once: the model
+/// API key ("model"), or the social scheduler's key ("scheduler"). The model
+/// key is also kept in this computer's credential store, never in a file.
 #[tauri::command]
-async fn agents_set_key(key: String) -> Result<Value, String> {
+async fn agents_set_key(key: String, kind: Option<String>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (server, skey) = settings::sync_config().ok_or("Set up sync first: the agents run on the server.")?;
+        let kind = kind.unwrap_or_else(|| "model".into());
         let k = key.trim().to_string();
-        let r = sync::http::post(&server, &skey, "/api/agents/api-key", &json!({ "key": k }))?;
-        settings::set_agents_key(&k)?;
+        let r = sync::http::post(&server, &skey, "/api/agents/api-key", &json!({ "key": k, "kind": kind }))?;
+        if kind == "model" {
+            settings::set_agents_key(&k)?;
+        }
         Ok(r)
     })
     .await
@@ -341,12 +345,81 @@ async fn agents_set_key(key: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn agents_clear_key() -> Result<Value, String> {
+async fn agents_clear_key(kind: Option<String>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (server, skey) = settings::sync_config().ok_or("Set up sync first.")?;
-        let r = sync::http::post(&server, &skey, "/api/agents/api-key", &json!({ "clear": true }))?;
-        settings::clear_agents_key()?;
+        let kind = kind.unwrap_or_else(|| "model".into());
+        let r = sync::http::post(&server, &skey, "/api/agents/api-key", &json!({ "clear": true, "kind": kind }))?;
+        if kind == "model" {
+            settings::clear_agents_key()?;
+        }
         Ok(r)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn pct_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Choose an image on this computer and add it to the board's library on
+/// the server. Returns the new library item, or null if nothing was chosen.
+#[tauri::command]
+async fn media_upload(app: AppHandle, name: String, tags: Vec<String>) -> Result<Value, String> {
+    let picked = app.dialog().file().add_filter("Image", &["png", "jpg", "jpeg", "webp", "gif"]).set_title("Choose an image for the library").blocking_pick_file().and_then(|f| f.into_path().ok());
+    let Some(path) = picked else { return Ok(Value::Null) };
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let (server, skey) = settings::sync_config().ok_or("Set up sync first: images are kept on the server.")?;
+        let meta = std::fs::metadata(&path).map_err(|e| format!("Couldn't read the image: {e}"))?;
+        if meta.len() > board_core::media::MAX_BYTES as u64 {
+            return Err(format!("That image is too large. The most is {} MB.", board_core::media::MAX_BYTES / (1024 * 1024)));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read the image: {e}"))?;
+        let name = if name.trim().is_empty() { path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() } else { name };
+        let resp = ureq::post(&format!("{server}/api/media/upload"))
+            .set("Authorization", &format!("Bearer {skey}"))
+            .set("X-Name", &pct_encode(&name))
+            .set("X-Tags", &pct_encode(&tags.join(",")))
+            .send_bytes(&bytes);
+        match resp {
+            Ok(r) => r.into_json::<Value>().map_err(|e| e.to_string()),
+            Err(ureq::Error::Status(_, r)) => Err(r.into_json::<Value>().ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| "The server didn't take the image.".into())),
+            Err(e) => Err(format!("Couldn't reach the server: {e}")),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    app.state::<Syncer>().trigger();
+    Ok(r)
+}
+
+/// One library image as a data URL, for showing it in the window.
+#[tauri::command]
+async fn media_data(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (server, skey) = settings::sync_config().ok_or("Set up sync first.")?;
+        let r = ureq::get(&format!("{server}/api/media/{}", pct_encode(&id))).set("Authorization", &format!("Bearer {skey}")).call().map_err(|_| "Couldn't load the image.".to_string())?;
+        let ctype = r.header("Content-Type").unwrap_or("image/png").to_string();
+        if !ctype.starts_with("image/") {
+            return Err("That isn't an image.".into());
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), board_core::media::MAX_BYTES as u64 + 1), &mut bytes).map_err(|e| e.to_string())?;
+        Ok(format!("data:{ctype};base64,{}", base64(&bytes)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -514,7 +587,7 @@ pub fn run() {
             get_settings, set_settings, set_api_key, clear_api_key, pick_agent, test_agent, agent_status, agent_sign_in, connect_agent,
             assistant_send, assistant_stop, assistant_reset, apply_changes, undo_changes,
             sync_status, sync_now, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys,
-            agent_command, agents_set_key, agents_clear_key, runner_status
+            agent_command, agents_set_key, agents_clear_key, runner_status, media_upload, media_data
         ])
         .run(tauri::generate_context!())
         .expect("error while running Production Board");

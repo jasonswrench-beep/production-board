@@ -16,8 +16,11 @@ fn temp(name: &str) -> Store {
     Store { dir: d }
 }
 
-fn rand_suffix() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+/// Tests run in parallel; a counter keeps two folders made at the same instant apart.
+fn rand_suffix() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    format!("{n}-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
 }
 
 fn seed() -> PathBuf {

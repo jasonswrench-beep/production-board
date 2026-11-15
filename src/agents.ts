@@ -3,13 +3,16 @@
 // same screen read-only, with Run now.
 
 import { $, call, el, errText, isWeb } from "./shared";
+import { renderLibrary } from "./media";
 
 interface Note { id: string; at: string; text: string; by: string }
 interface Agent {
   id: string; name: string; tracks: string[]; writeCards: string[]; writeTracks: string[]; accounts: string[]; tools: string[]; instructions: string;
   schedule: { days: string[]; time: string }; model: string; perRunCap: number; monthlyCap: number; maxTurns: number;
   enabled: boolean; memory: Note[]; keyId: string; spentThisMonth: number;
+  postTo?: Record<string, string>; mediaTags?: string[];
 }
+interface SchedAccount { id: string; platform: string; displayName: string; username: string; status: string }
 interface Run {
   id: string; agentId: string; agentName: string; trigger: string; slot: string; requestedAt: string; requestedWhere: string;
   startedAt: string; endedAt: string; status: string; outcome: string; toolsUsed: string[]; estCost: number; turns: number; model: string;
@@ -21,13 +24,16 @@ export interface AgentsPayload {
 interface Status {
   syncOff?: boolean; configured?: boolean; online?: boolean; lastSeen?: string; apiKeySet?: boolean; apiKeySetAt?: string;
   keyWaiting?: boolean; keyHere?: boolean; lastError?: string;
+  schedulerKeySet?: boolean; schedulerKeySetAt?: string; schedulerKeyWaiting?: boolean; schedulerAccounts?: SchedAccount[]; schedulerError?: string;
 }
+
+const acctLabel = (a: SchedAccount) => `${a.platform.charAt(0) + a.platform.slice(1).toLowerCase()}: ${a.displayName || a.username}${a.username && a.displayName ? " (@" + a.username + ")" : ""}${a.status && a.status !== "active" ? " [" + a.status + "]" : ""}`;
 
 const DAYS: [string, string][] = [["sun", "Sun"], ["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"]];
 const DAY_NAMES: Record<string, string> = { sun: "Sundays", mon: "Mondays", tue: "Tuesdays", wed: "Wednesdays", thu: "Thursdays", fri: "Fridays", sat: "Saturdays" };
 const TOOL_LABELS: Record<string, string> = {
   board_summary: "Read the board summary", list_items: "List cards", get_item: "Read a card", list_tracks: "List tracks",
-  get_answers: "Read answers to its questions", log_activity: "Log activity on a card", update_item: "Change a card's fields",
+  get_answers: "Read answers to its questions", list_media: "Look through the image library", log_activity: "Log activity on a card", update_item: "Change a card's fields",
   move_item: "Move a card", add_item: "Add a card", ask_owner: "Ask you a question", request_approval: "Ask your approval for an outside action",
 };
 const STATUS: Record<string, string> = { queued: "Waiting to start", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped" };
@@ -118,6 +124,17 @@ function renderKey() {
   else parts.push("It has no API key yet, so no agent can run.");
   if (s.lastError) parts.push(`Last problem: ${s.lastError}`);
   line.textContent = parts.join(" ");
+  const sl = $("g-sched-state");
+  const sp: string[] = [];
+  if (s.schedulerKeyWaiting) sp.push("A key is waiting for the runner to pick it up (within a minute).");
+  else if (s.schedulerKeySet) sp.push(`The runner has the scheduler key${s.schedulerKeySetAt ? `, set ${when(s.schedulerKeySetAt)}` : ""}.`);
+  else sp.push("No scheduler key yet, so approved posts aren't sent anywhere.");
+  const accts = s.schedulerAccounts ?? [];
+  if (s.schedulerKeySet) sp.push(accts.length ? `${accts.length} connected account${accts.length > 1 ? "s" : ""}:` : "Its accounts show here within a minute or two of the key arriving.");
+  if (s.schedulerError) sp.push(`Last problem: ${s.schedulerError}`);
+  sl.textContent = sp.join(" ");
+  const ul = $("g-sched-accts"); ul.textContent = "";
+  accts.forEach((a) => ul.appendChild(el("li", null, acctLabel(a))));
 }
 
 function render() {
@@ -133,6 +150,7 @@ function render() {
   }
   for (const a of data.agents) list.appendChild(editing === a.id ? editor(a) : agentCard(a));
   if (editing === "new") list.appendChild(editor(null));
+  renderLibrary($("g-lib"), hooks.refresh);
 }
 
 function agentCard(a: Agent): HTMLElement {
@@ -157,6 +175,16 @@ function agentCard(a: Agent): HTMLElement {
   if (a.accounts?.length) changes += ` Proposes posts only for ${a.accounts.join(", ")}.`;
   reach.textContent = `Reads ${tracks}. ${changes}`;
   li.appendChild(reach);
+  if (a.accounts?.length) {
+    const accts = status?.schedulerAccounts ?? [];
+    const lines = a.accounts.map((acc) => {
+      const id = a.postTo?.[acc];
+      const target = id ? accts.find((x) => x.id === id) : undefined;
+      return `${acc} → ${id ? (target ? acctLabel(target) : "chosen scheduler account") : "not connected to the scheduler"}`;
+    });
+    li.appendChild(el("p", "gmeta", "Approved posts go to: " + lines.join("; ") + "."));
+  }
+  if (a.mediaTags?.length) li.appendChild(el("p", "gmeta", "Can use images tagged " + a.mediaTags.join(", ") + "."));
 
   const acts = el("div", "inline");
   const busy = data!.runs.some((r) => r.agentId === a.id && (r.status === "queued" || r.status === "running"));
@@ -301,7 +329,25 @@ function editor(a: Agent | null): HTMLElement {
   li.appendChild(f("Cards it may change", cards, "Card ids, separated by commas. Leave empty to let it change any card on its tracks."));
   const accts = el("textarea"); accts.rows = 2; accts.value = (v.accounts ?? []).join("\n"); accts.spellcheck = false;
   li.appendChild(f("Accounts it may propose actions for", accts, "One per line, exactly as it should name them. Leave empty for any. Its approval requests for any other account are refused."));
-  li.appendChild(el("p", "hint", "It can never send, post, pay for or delete anything outside the board."));
+  const sched = status?.schedulerAccounts ?? [];
+  const mapSel: Record<string, HTMLSelectElement> = {};
+  if ((v.accounts ?? []).length) {
+    const fs = el("fieldset", "gtools");
+    fs.appendChild(el("legend", null, "Where its approved posts go"));
+    if (!sched.length) fs.appendChild(el("p", "hint", "The scheduler's accounts show here once the runner has the scheduler key and has looked."));
+    for (const acc of v.accounts) {
+      const sel = el("select");
+      const none = el("option", null, "Not connected (approved posts aren't sent)"); none.value = ""; sel.appendChild(none);
+      for (const s of sched) { const o = el("option", null, acctLabel(s)); o.value = s.id; o.selected = v.postTo?.[acc] === s.id; sel.appendChild(o); }
+      if (v.postTo?.[acc] && !sched.some((s) => s.id === v.postTo![acc])) { const o = el("option", null, "The account chosen before"); o.value = v.postTo[acc]; o.selected = true; sel.appendChild(o); }
+      mapSel[acc] = sel;
+      const row = el("label", "gmap"); row.append(el("span", null, acc), sel); fs.appendChild(row);
+    }
+    li.appendChild(fs);
+  }
+  const mtags = el("input"); mtags.value = (v.mediaTags ?? []).join(", ");
+  li.appendChild(f("Image tags it may use", mtags, "Comma-separated, e.g. its pen name. It sees and attaches only library images with one of these tags."));
+  li.appendChild(el("p", "hint", "It can't do anything outside the board itself. A post it drafts goes to the scheduler only after you approve that exact post, and only to the account chosen above."));
 
   const m = el("p", "msg"); m.id = "ge-msg"; m.hidden = true;
   li.appendChild(m);
@@ -317,6 +363,8 @@ function editor(a: Agent | null): HTMLElement {
       writeCards: cards.value.split(",").map((s) => s.trim()).filter(Boolean),
       writeTracks: Object.keys(writeBoxes).filter((k) => writeBoxes[k].checked),
       accounts: accts.value.split("\n").map((s) => s.trim()).filter(Boolean),
+      postTo: Object.fromEntries(Object.entries(mapSel).map(([k, s]) => [k, s.value]).filter(([, val]) => val)),
+      mediaTags: mtags.value.split(",").map((s) => s.trim()).filter(Boolean),
     };
     if (!agent.name) { msg("ge-msg", "Give the agent a name.", true); return; }
     if (await act("save_agent", { agent }, "ge-msg") !== FAIL) { editing = null; render(); }
@@ -343,6 +391,7 @@ export function setupAgents(h: typeof hooks) {
   $("g-close").addEventListener("click", () => d.close());
   if (isWeb) {
     $("g-key").hidden = true;
+    $("g-sched").hidden = true;
     $<HTMLInputElement>("g-cap").disabled = true;
     $("g-cap-save").hidden = true;
     $("g-web-note").hidden = false;
@@ -366,6 +415,21 @@ export function setupAgents(h: typeof hooks) {
       renderKey();
       window.setTimeout(() => void loadStatus(), 35_000);
     } catch (e) { msg("g-key-msg", errText(e), true); }
+  });
+  $("g-sched-send").addEventListener("click", async () => {
+    const inp = $<HTMLInputElement>("g-sched-in");
+    if (!inp.value.trim()) { msg("g-sched-msg", "Paste the key first.", true); return; }
+    try {
+      status = await call<Status>("agents_set_key", { key: inp.value, kind: "scheduler" });
+      inp.value = "";
+      msg("g-sched-msg", "Sent. The runner picks it up within a minute; the key isn't shown again.");
+      renderKey();
+      window.setTimeout(() => void loadStatus(), 35_000);
+    } catch (e) { msg("g-sched-msg", errText(e), true); }
+  });
+  $("g-sched-clear").addEventListener("click", async () => {
+    try { status = await call<Status>("agents_clear_key", { kind: "scheduler" }); msg("g-sched-msg", "The key will be removed from the runner within a minute."); renderKey(); }
+    catch (e) { msg("g-sched-msg", errText(e), true); }
   });
   $("g-key-clear").addEventListener("click", async () => {
     try { status = await call<Status>("agents_clear_key"); msg("g-key-msg", "The key will be removed from the runner within a minute."); renderKey(); }

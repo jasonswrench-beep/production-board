@@ -7,6 +7,8 @@ export interface Agent {
   instructions: string; schedule: Schedule; model: string; perRunCap: number; monthlyCap: number;
   maxTurns: number; enabled: boolean; memory: { id: string; at: string; text: string; by: string }[];
   keyId: string;
+  /** The owner's choice of scheduler account for each of the agent's accounts. */
+  postTo?: Record<string, string>;
 }
 export interface Run {
   id: string; agentId: string; agentName?: string; trigger: string; slot: string; requestedAt: string;

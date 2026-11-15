@@ -163,7 +163,7 @@
 <dialog id="gdlg" aria-labelledby="g-h">
   <div class="dform gform">
     <h2 id="g-h">Agents</h2>
-    <p class="hint">Helper agents run on the server, on a schedule or when you ask. Each sees only its tracks, uses only the board tools it's given, and can never send, post, pay for or delete anything outside the board.</p>
+    <p class="hint">Helper agents run on the server, on a schedule or when you ask. Each sees only its tracks and uses only the board tools it's given. Nothing outside the board happens without your approval: a post you approve is scheduled once, exactly as approved, and nothing is ever published immediately, deleted, paid for or sent anywhere else.</p>
     <p class="hint" id="g-web-note" hidden>Agents are set up and changed in the desktop app. Here you can see them and start a run.</p>
 
     <div class="set">
@@ -174,6 +174,23 @@
         <p class="hint">No run starts once this month's runs reach it; Waiting on you says so. Each run is also capped. Costs are the runner's estimates, so also set a monthly limit in your API account.</p>
         <div class="inline"><input id="g-cap" type="number" min="0" step="1"><button class="btn small" type="button" id="g-cap-save">Save cap</button></div>
       </div>
+    </div>
+
+    <div class="set" id="g-lib-set">
+      <h3>Image library</h3>
+      <p class="hint">Covers and other pictures that can go with a post. Tag each with the pen name it belongs to; an agent only sees images with its own tag. Kept on the server, up to 7 MB each.</p>
+      <div id="g-lib"></div>
+    </div>
+
+    <div class="set" id="g-sched">
+      <h3>Social scheduler</h3>
+      <p class="hint" id="g-sched-state">Checking…</p>
+      <div class="f"><label for="g-sched-in">Scheduler key</label>
+        <p class="hint">Lets the runner schedule a post you approved, once, at its approved time. It never publishes immediately, edits, unschedules or deletes anything. Sent to the server once and kept only by the runner.</p>
+        <div class="inline"><input id="g-sched-in" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key"><button class="btn small" type="button" id="g-sched-send">Send to the runner</button><button class="btn small quiet danger" type="button" id="g-sched-clear">Remove key</button></div>
+      </div>
+      <ul class="gaccts" id="g-sched-accts"></ul>
+      <p class="msg" id="g-sched-msg" hidden></p>
     </div>
 
     <div class="set" id="g-key">
@@ -196,6 +213,16 @@
       <p class="msg" id="g-msg" hidden></p>
     </div>
     <div class="actions"><button class="btn" type="button" id="g-close">Close</button></div>
+  </div>
+</dialog>
+
+<dialog id="mdlg" aria-labelledby="m-h">
+  <div class="dform">
+    <h2 id="m-h">Images for this post</h2>
+    <p class="hint" id="m-hint"></p>
+    <div class="mgrid" id="m-grid"></div>
+    <p class="msg" id="m-msg" hidden></p>
+    <div class="actions"><button class="btn primary" type="button" id="m-ok">Use these</button><button class="btn" type="button" id="m-none">No images</button><button class="btn quiet" type="button" id="m-cancel">Cancel</button></div>
   </div>
 </dialog>
 

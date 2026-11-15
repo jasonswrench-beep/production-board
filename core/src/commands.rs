@@ -1,7 +1,7 @@
 //! The board commands behind the board's own screens, shared by the desktop
 //! window and the web page so both behave identically.
 
-use crate::{agents, inbox};
+use crate::{agents, inbox, media};
 use crate::model::{self, Item};
 use crate::ops::Op;
 use crate::store::Store;
@@ -13,7 +13,7 @@ pub fn board_payload(store: &Store) -> Result<Value, String> {
     let summary = lists::summary(&b, today_date());
     let questions: Vec<Value> = b.questions.iter().map(|q| inbox::question_json(q, &b)).collect();
     let approvals: Vec<Value> = b.approvals.iter().map(|a| inbox::approval_json(a, &b)).collect();
-    Ok(json!({ "projects": b.projects, "summary": summary, "exists": store.exists(), "today": today(), "questions": questions, "approvals": approvals, "agents": agents::payload(&b) }))
+    Ok(json!({ "projects": b.projects, "summary": summary, "exists": store.exists(), "today": today(), "questions": questions, "approvals": approvals, "agents": agents::payload(&b), "media": media::payload(&b) }))
 }
 
 /// The Agents screen's commands. Each writes the board file, which syncs.
@@ -40,6 +40,18 @@ pub fn agent_command(store: &Store, cmd: &str, a: &Value, place: &str) -> Result
             }
             "run_agent" => json!(agents::ask_run(b, &s("id"), place)?),
             "add_summary_helper" => json!(agents::add_summary_helper(b)?),
+            "update_media" => {
+                media::update(b, &s("id"), &s("name"), &crate::model::str_list(a.get("tags")))?;
+                Value::Null
+            }
+            "remove_media" => {
+                media::remove(b, &s("id"))?;
+                Value::Null
+            }
+            "set_approval_images" => {
+                inbox::set_images(b, &s("id"), &crate::model::str_list(a.get("images")))?;
+                Value::Null
+            }
             other => return Err(format!("Unknown agent command \"{other}\".")),
         })
     })?;
@@ -49,7 +61,7 @@ pub fn agent_command(store: &Store, cmd: &str, a: &Value, place: &str) -> Result
     Ok(out)
 }
 
-pub const AGENT_COMMANDS: &[&str] = &["save_agent", "remove_agent", "add_agent_note", "forget_agent_note", "set_agent_cap", "run_agent", "add_summary_helper"];
+pub const AGENT_COMMANDS: &[&str] = &["save_agent", "remove_agent", "add_agent_note", "forget_agent_note", "set_agent_cap", "run_agent", "add_summary_helper", "update_media", "remove_media", "set_approval_images"];
 
 /// The owner answers a question. `place` is "desktop" or "web".
 pub fn answer_question(store: &Store, id: &str, answer: &str, place: &str) -> Result<(), String> {

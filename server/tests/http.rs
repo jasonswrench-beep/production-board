@@ -304,3 +304,50 @@ fn agent_runner_reads_agents_records_runs_and_gets_its_keys() {
     post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {aid.clone(): kid.clone()}})).unwrap();
     assert_eq!(post(&format!("{url}/mcp"), &akey, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap_err().0, 401);
 }
+
+#[test]
+fn images_scheduler_key_and_reports() {
+    let s = start();
+    let url = s.url.clone();
+    // A tiny PNG: the signature plus a few bytes is enough for the check.
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend_from_slice(b"rest-of-image");
+    let up = |key: &str, body: &[u8]| ureq::post(&format!("{url}/api/media/upload")).set("Authorization", &format!("Bearer {key}")).set("X-Name", "Ice%20and%20Embers%20cover").set("X-Tags", "Rowan%20Vale").send_bytes(body);
+    // Not an image, no key, or the runner's key: refused.
+    assert_eq!(status(up(KEY, b"<svg onload=alert(1)>")), 400);
+    assert_eq!(status(up("wrong", &png)), 401);
+    assert_eq!(status(up(RUNNER, &png)), 403);
+    let m: Value = up(KEY, &png).unwrap().into_json().unwrap();
+    assert_eq!(m["name"], "Ice and Embers cover");
+    assert_eq!(m["tags"][0], "Rowan Vale");
+    let id = m["id"].as_str().unwrap().to_string();
+    // The same file again is the same item.
+    let again: Value = up(KEY, &png).unwrap().into_json().unwrap();
+    assert_eq!(again["id"], id.as_str());
+    // The main key and the runner can fetch it, as the image itself.
+    let r = ureq::get(&format!("{url}/api/media/{id}")).set("Authorization", &format!("Bearer {KEY}")).call().unwrap();
+    assert_eq!(r.header("Content-Type"), Some("image/png"));
+    let r = ureq::post(&format!("{url}/api/runner/media")).set("Authorization", &format!("Bearer {RUNNER}")).send_json(json!({"id": id})).unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
+    assert_eq!(bytes, png);
+    assert_eq!(status(ureq::get(&format!("{url}/api/media/../board.json")).set("Authorization", &format!("Bearer {KEY}")).call()), 404);
+
+    // The scheduler's key is handed over like the API key, and never shown.
+    let st = post(&format!("{url}/api/agents/api-key"), KEY, json!({"kind": "scheduler", "key": "scheduler-key-0000000000000000"})).unwrap();
+    assert_eq!(st["schedulerKeyWaiting"], true);
+    assert!(!st.to_string().contains("scheduler-key-0"));
+    let p = post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {}})).unwrap();
+    assert_eq!(p["schedulerKey"]["set"], "scheduler-key-0000000000000000");
+    assert!(p.get("apiKey").is_none());
+    let stamp = p["schedulerKey"]["stamp"].as_str().unwrap().to_string();
+    post(&format!("{url}/api/runner/poll"), RUNNER, json!({"schedulerKeySet": true, "schedulerKeyStamp": stamp})).unwrap();
+    post(&format!("{url}/api/runner/accounts"), RUNNER, json!({"accounts": [{"id": "acct-1", "platform": "TWITTER", "displayName": "Rowan", "username": "RowanVale", "status": "active", "token": "secret-not-kept"}]})).unwrap();
+    let st = post(&format!("{url}/api/agents/status"), KEY, json!({})).unwrap();
+    assert_eq!((st["schedulerKeySet"].as_bool(), st["schedulerKeyWaiting"].as_bool()), (Some(true), Some(false)));
+    assert_eq!(st["schedulerAccounts"][0]["username"], "RowanVale");
+    assert!(!st.to_string().contains("secret-not-kept"));
+
+    // A report on an approval that isn't approved is refused.
+    assert_eq!(post(&format!("{url}/api/runner/report"), RUNNER, json!({"id": "a-none", "event": "scheduled"})).unwrap_err().0, 400);
+}

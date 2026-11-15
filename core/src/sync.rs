@@ -26,6 +26,7 @@
 
 use crate::agents::{self, Agent, AgentRun, AgentSettings};
 use crate::inbox::{self, Approval, Question};
+use crate::media::{self, MediaItem};
 use crate::model::{Item, LogEntry, LOG_KEEP};
 use crate::store::{Board, Store};
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,8 @@ pub struct SyncRequest {
     pub runs: Vec<AgentRun>,
     #[serde(default)]
     pub agent_settings: Option<AgentSettings>,
+    #[serde(default)]
+    pub media: Vec<MediaItem>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -94,6 +97,8 @@ pub struct SyncResponse {
     pub runs: Vec<AgentRun>,
     #[serde(default)]
     pub agent_settings: Option<AgentSettings>,
+    #[serde(default)]
+    pub media: Vec<MediaItem>,
 }
 
 /// A record kept whole rather than merged field by field: questions,
@@ -127,6 +132,12 @@ impl Rec for Agent {
 }
 impl Rec for AgentRun {
     const P: &'static str = "r";
+    fn rid(&self) -> &str {
+        &self.id
+    }
+}
+impl Rec for MediaItem {
+    const P: &'static str = "m";
     fn rid(&self) -> &str {
         &self.id
     }
@@ -177,7 +188,7 @@ pub struct Hub {
 
 fn record_keys(b: &Board) -> Vec<(String, Value)> {
     let settings: Vec<AgentSettings> = b.agent_settings.iter().cloned().collect();
-    keyed(&b.questions).chain(keyed(&b.approvals)).chain(keyed(&b.agents)).chain(keyed(&b.runs)).chain(keyed(&settings)).collect()
+    keyed(&b.questions).chain(keyed(&b.approvals)).chain(keyed(&b.agents)).chain(keyed(&b.runs)).chain(keyed(&settings)).chain(keyed(&b.media)).collect()
 }
 
 impl Hub {
@@ -281,6 +292,7 @@ impl Hub {
             }
             inbox::absorb_pushed(b, &req.questions, &req.approvals);
             agents::absorb_pushed(b, &req.agents, &req.runs, req.agent_settings.as_ref());
+            media::absorb_pushed(b, &req.media);
             Ok(())
         })?;
         self.reconcile()?;
@@ -299,7 +311,9 @@ impl Hub {
         let agents = board.agents.iter().filter(|a| sent_g.contains(a.id.as_str()) || newer(a.key())).cloned().collect();
         let runs = board.runs.iter().filter(|r| sent_r.contains(r.id.as_str()) || newer(r.key())).cloned().collect();
         let agent_settings = board.agent_settings.clone().filter(|s| req.agent_settings.is_some() || newer(s.key()));
-        Ok(SyncResponse { seq: self.index.seq, changes, accepted, rejected, questions, approvals, agents, runs, agent_settings })
+        let sent_m: HashSet<&str> = req.media.iter().map(|m| m.id.as_str()).collect();
+        let media = board.media.iter().filter(|m| sent_m.contains(m.id.as_str()) || newer(m.key())).cloned().collect();
+        Ok(SyncResponse { seq: self.index.seq, changes, accepted, rejected, questions, approvals, agents, runs, agent_settings, media })
     }
 
     /// Questions and approvals changed after `since` that `scope` may see.
@@ -515,6 +529,7 @@ impl ClientState {
             agents: pending_of(&self.records, &board.agents),
             runs: pending_of(&self.records, &board.runs),
             agent_settings: pending_of(&self.records, &settings).pop(),
+            media: pending_of(&self.records, &board.media),
         }
     }
 
@@ -525,6 +540,7 @@ impl ClientState {
         more |= absorb_of(&mut self.records, &mut b.approvals, &sent.approvals, &resp.approvals);
         more |= absorb_of(&mut self.records, &mut b.agents, &sent.agents, &resp.agents);
         more |= absorb_of(&mut self.records, &mut b.runs, &sent.runs, &resp.runs);
+        more |= absorb_of(&mut self.records, &mut b.media, &sent.media, &resp.media);
         let mut settings: Vec<AgentSettings> = b.agent_settings.take().into_iter().collect();
         let sent_s: Vec<AgentSettings> = sent.agent_settings.iter().cloned().collect();
         let got_s: Vec<AgentSettings> = resp.agent_settings.iter().cloned().collect();
@@ -616,6 +632,7 @@ pub struct Records {
     pub agents: Vec<Agent>,
     pub runs: Vec<AgentRun>,
     pub agent_settings: Option<AgentSettings>,
+    pub media: Vec<MediaItem>,
 }
 
 fn pending_of<T: Rec>(records: &BTreeMap<String, Value>, list: &[T]) -> Vec<T> {
@@ -668,6 +685,7 @@ pub fn sync_with(store: &Store, server: &str, send: &mut dyn FnMut(&SyncRequest)
             agents: recs.agents.clone(),
             runs: recs.runs.clone(),
             agent_settings: recs.agent_settings.clone(),
+            media: recs.media.clone(),
         })?;
         let more = store.modify_if_changed(|b| {
             let mut st = ClientState::load(store, server);

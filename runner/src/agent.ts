@@ -64,7 +64,7 @@ export async function runAgent(i: RunInput): Promise<RunResult> {
     PATH: process.env.PATH,
     HOME: work,
     ANTHROPIC_API_KEY: i.apiKey,
-    CLAUDE_AGENT_SDK_CLIENT_APP: "production-board-runner/1.8.0",
+    CLAUDE_AGENT_SDK_CLIENT_APP: "production-board-runner/1.9.0",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_AUTOUPDATER: "1",
   };

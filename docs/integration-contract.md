@@ -1,6 +1,6 @@
 # Integration contract: Production Board
 
-This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.8.0. Where this document and the code disagree, the code wins, so fix this document.
+This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.9.0. Where this document and the code disagree, the code wins, so fix this document.
 
 ## 1. What the board is responsible for
 
@@ -169,7 +169,9 @@ Only keys allowed to change cards can write, and only on their tracks.
 | `ask_owner` | `question`, `from`, optional `id` (card), `choices` | Puts the question, word for word, in the owner's Waiting on you list. Returns its id. A key limited to some tracks must name a card on them. |
 | `request_approval` | `id` (card), `from`, `tool`, `text`, optional `account`, `when` | Asks the owner to approve one exact action. Returns its id. Expires after 7 days unless he extends it. |
 
-**Approvals record a decision; they don't carry it out.** A connected system acts only on an approval whose status is `approved`, uses its `finalText`, acts once, and never acts on one that is declined or expired. The first decision to reach the server is the one that counts.
+**Approvals record a decision; the board doesn't carry it out.** A connected system acts only on an approval whose status is `approved`, uses its `finalText` and `images`, acts once, and never acts on one that is declined or expired. The first decision to reach the server is the one that counts.
+
+The one exception is the board's own agent runner, which schedules approvals whose `tool` is `schedule post` (with `at`, the exact time). It marks them `sending`, then `done` or `failed`, with a plain `result`. A connected system must never act on an approval with `tool` `schedule post`, or one marked `sending`, `done` or `failed`; the runner already has.
 
 Rules for a connected system:
 

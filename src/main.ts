@@ -11,6 +11,7 @@ import { setupAssistant } from "./assistant";
 import { setupSettings } from "./settings";
 import { setupSync } from "./sync";
 import { setupAgents, setAgents, type AgentsPayload } from "./agents";
+import { setMedia, type MediaItem } from "./media";
 import { setupInbox, setRecords, renderWaiting, renderCardWaiting, waitingCount, type QuestionRec, type ApprovalRec } from "./inbox";
 
 type Stage = [string, string];
@@ -312,8 +313,9 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const r = await call<{ projects: Item[]; summary: Summary; exists: boolean; questions?: QuestionRec[]; approvals?: ApprovalRec[]; agents?: AgentsPayload }>("load_board");
+    const r = await call<{ projects: Item[]; summary: Summary; exists: boolean; questions?: QuestionRec[]; approvals?: ApprovalRec[]; agents?: AgentsPayload; media?: MediaItem[] }>("load_board");
     state.projects = r.projects; state.summary = r.summary; state.exists = r.exists; state.loaded = true;
+    setMedia(r.media);
     setRecords(r.questions, r.approvals);
     setAgents(r.agents);
     if (current && $<HTMLDialogElement>("dlg").open) renderCardWaiting(current.id);

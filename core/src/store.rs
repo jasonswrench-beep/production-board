@@ -25,6 +25,8 @@ pub struct Board {
     pub agents: Vec<crate::agents::Agent>,
     pub runs: Vec<crate::agents::AgentRun>,
     pub agent_settings: Option<crate::agents::AgentSettings>,
+    /// The image library's records (the files live on the server).
+    pub media: Vec<crate::media::MediaItem>,
 }
 
 impl Board {
@@ -71,6 +73,7 @@ impl Board {
             b.agents = crate::inbox::parse_list(o.get("agents"));
             b.runs = crate::inbox::parse_list(o.get("runs"));
             b.agent_settings = o.get("agentSettings").and_then(|v| serde_json::from_value(v.clone()).ok());
+            b.media = crate::inbox::parse_list(o.get("media"));
         }
         for p in arr {
             if !p.is_object() {
@@ -96,6 +99,9 @@ impl Board {
             m.insert("agents".into(), json!(self.agents));
             m.insert("runs".into(), json!(self.runs));
             m.insert("agentSettings".into(), json!(self.agent_settings));
+        }
+        if !self.media.is_empty() {
+            m.insert("media".into(), json!(self.media));
         }
         Value::Object(m)
     }

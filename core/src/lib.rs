@@ -7,6 +7,7 @@ pub mod commands;
 pub mod inbox;
 pub mod lists;
 pub mod mcp;
+pub mod media;
 pub mod model;
 pub mod ops;
 pub mod store;

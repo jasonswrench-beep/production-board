@@ -77,7 +77,17 @@ What keeps an agent in its lane, in code rather than in its instructions:
 
 - It reaches the board only through its own access key, made by the server for that agent alone. The key covers only its tracks, tools and cards, and is replaced whenever those change.
 - It has no shell, files or web. Only its listed board tools are offered, and any other call is refused before it runs.
-- It can never send, post, pay for or delete anything outside the board. It can ask your approval for an exact action, which shows in Waiting on you. Approving or declining marks the action's card with the decision. For now, nothing outside the board is carried out.
+- It can't do anything outside the board itself. It can ask your approval for an exact action, which shows in Waiting on you. Approving or declining marks the action's card with the decision.
+
+**Scheduling approved posts.** When the runner has the social scheduler's key (**Agents → Social scheduler**), a post you approve is scheduled there, by the runner, not the agent:
+
+- Only an approval for the action "schedule post", from an agent, for one of its accounts, and only to the scheduler account you chose for it (**Agents → Edit → Where its approved posts go**). The agent can't choose or change that.
+- Exactly the text you approved, including your edits, with the images you approved, for the exact time on the draft. Once.
+- The runner marks it as being sent before it contacts the scheduler. If anything stops it partway, it never tries again; it tells you to check the scheduler instead.
+- A post whose time has passed, or is less than 5 minutes away, isn't sent: nothing is ever published immediately. The runner never edits, unschedules or deletes anything in the scheduler.
+- The card moves to **Scheduled**, and to **Posted** with the post's link once the scheduler reports it published. A post that couldn't be scheduled or didn't publish shows in Waiting on you, with the reason.
+
+**Images.** **Agents → Image library** holds pictures that can go with a post, such as book covers, up to 7 MB each (PNG, JPEG, WebP or GIF), kept on the server. Tag each with the pen name it belongs to: an agent sees and attaches only images with one of its own tags. On any draft in Waiting on you, **Images** lets you add, change or remove its pictures before you decide. What you approve is the text with those images.
 - Text on cards and in answers is treated as data, never as instructions.
 
 **Spending.** No run starts once this month's runs reach the monthly cap for all agents together (set under **Agents → Spending**, $50 to start) or the agent's own cap. Waiting on you says so when that happens. Each run gets at most its per-run limit, or less near a cap. Costs are the runner's estimates, so also set a monthly limit in the API account itself.
@@ -186,7 +196,8 @@ On the server, everything lives in `/opt/production-board/data`:
 | `web-sessions.json` | Signed-in browsers, also stored as hashes |
 | `access-keys.json` | Limited access keys for other tools and agents, stored only as hashes |
 | `agents/<id>/memory.md` | A readable copy of each agent's memory; the board file holds the real one |
-| `runner-status.json` | When the agent runner last reported in, and whether it has an API key (never the key) |
+| `runner-status.json` | When the agent runner last reported in, whether it has its keys (never the keys), and the scheduler's connected accounts |
+| `media/` | The image library's files, named by their SHA-256 |
 
 No access key is ever stored on the server, only its fingerprint. The agent runner keeps the API key and each agent's key in `secrets.json`, in its own folder (`/opt/production-board/runner-data`), readable only by the runner.
 
@@ -244,7 +255,7 @@ npm test              # schedules, spending caps, Eastern time
 npm run build         # dist/, which the container copies in
 ```
 
-`deploy/docker-compose.yml` runs the server and the runner on the VPS behind the existing HTTPS proxy. The runner's image is built on the VPS from `runner/Dockerfile`. It reads its own key for the board from `/opt/production-board/runner-key` (mode 600). The server checks that key against `PB_RUNNER_SHA256` in the `.env` file. Put the program and the built web page (`dist/`) in `/opt/production-board/app`, with `web` as the page's folder name. Put the board data in `/opt/production-board/data`, owned by user 10001. Put `PB_KEY_SHA256=<SHA-256 of the access key>` in a `.env` file beside the compose file.
+`deploy/docker-compose.yml` runs the server and the runner on the VPS behind the existing HTTPS proxy. The runner's image is built on the VPS from `runner/Dockerfile`. It reads its own key for the board from `/opt/production-board/runner-key` (mode 600), and the social scheduler's API address from `SCHEDULER_API_URL`. The server checks that key against `PB_RUNNER_SHA256` in the `.env` file. Put the program and the built web page (`dist/`) in `/opt/production-board/app`, with `web` as the page's folder name. Put the board data in `/opt/production-board/data`, owned by user 10001. Put `PB_KEY_SHA256=<SHA-256 of the access key>` in a `.env` file beside the compose file.
 
 Set `PB_DATA_DIR` to point the app or the tests at another board folder, and `PB_CONFIG_DIR` for another settings folder.
 
@@ -267,8 +278,10 @@ src-tauri/tests/          watch lists against the seed file; MCP server end to e
 server/src/main.rs        the server: sync hub, web page with sign-in, agent tools over HTTP
 server/tests/             the server end to end over HTTP
 core/src/agents.rs        helper agents, their runs and memory, spending, sync rules
+core/src/media.rs         the image library's records and their sync rules
 src/agents.ts             the Agents screen
-runner/src/               the agent runner: polling, schedules, caps, one run with the agent kit
-runner/test/              schedules and spending caps
+runner/src/               the agent runner: polling, schedules, caps, one run with the agent kit,
+                          and the approval gate that schedules approved posts (scheduler.ts)
+runner/test/              schedules, spending caps, and the approval gate
 deploy/                   the container definition for the VPS
 ```
