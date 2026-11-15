@@ -68,7 +68,8 @@ Helper agents do routine board work on a schedule, or when you ask, without the 
 Each agent has:
 
 - a name, its instructions in plain words, and a schedule (days and a time, Eastern), or none;
-- the tracks it can see, the board tools it may use, and optionally the only cards it may change;
+- the tracks it can see, the board tools it may use, and optionally the only tracks or cards it may change;
+- optionally, the only accounts it may propose actions for, so an agent writing for one pen name can never ask to post as another;
 - a model, a most-turns limit, a spending limit per run and a monthly cap of its own;
 - a memory: short notes it keeps for its next run, which you can read, add to and remove.
 
@@ -76,7 +77,7 @@ What keeps an agent in its lane, in code rather than in its instructions:
 
 - It reaches the board only through its own access key, made by the server for that agent alone. The key covers only its tracks, tools and cards, and is replaced whenever those change.
 - It has no shell, files or web. Only its listed board tools are offered, and any other call is refused before it runs.
-- It can never send, post, pay for or delete anything outside the board.
+- It can never send, post, pay for or delete anything outside the board. It can ask your approval for an exact action, which shows in Waiting on you. Approving or declining marks the action's card with the decision. For now, nothing outside the board is carried out.
 - Text on cards and in answers is treated as data, never as instructions.
 
 **Spending.** No run starts once this month's runs reach the monthly cap for all agents together (set under **Agents → Spending**, $50 to start) or the agent's own cap. Waiting on you says so when that happens. Each run gets at most its per-run limit, or less near a cap. Costs are the runner's estimates, so also set a monthly limit in the API account itself.

@@ -12,7 +12,9 @@ use std::sync::Mutex;
 const SERVER: &str = "https://board.test";
 
 fn temp(name: &str) -> Store {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    // Tests run in parallel; a counter keeps two folders made at the same instant apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = format!("{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
     let d = std::env::temp_dir().join(format!("pb-agents-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -152,8 +154,7 @@ fn an_agent_key_reaches_only_its_tools_and_cards() {
     let (w, _pc, id) = setup();
     let b = w.server().load().unwrap();
     let a = b.agents.iter().find(|a| a.id == id).unwrap();
-    let (write, tracks, cards, tools) = agents::key_scope(a);
-    let scope = Scope { read_only: !write, tracks: if tracks.is_empty() { None } else { Some(tracks) }, write_cards: Some(cards), tools: Some(tools) };
+    let scope = agents::key_scope(a).scope();
     let mut ctx = Ctx::scoped(w.server(), scope.clone());
     // It reads everything and logs on its own card.
     assert!(ctx.call("get_item", &json!({"id": "prism-statistics"})).is_ok());
@@ -177,4 +178,43 @@ fn removing_an_agent_syncs() {
     let view = agents::runner_view(&w.server().load().unwrap());
     assert!(view["agents"].as_array().unwrap().is_empty());
     assert!(agent_command(&w.server(), "run_agent", &json!({"id": id}), "web").is_err());
+}
+
+#[test]
+fn a_social_agent_drafts_only_on_its_track_and_for_its_own_accounts() {
+    let w = World::new();
+    let pc = temp("pc");
+    Ctx::scoped(pc.clone(), Scope::full()).call("add_item", &json!({"title": "Pucking Power Plays", "track": "fiction", "byline": "Rowan Vale"})).unwrap();
+    let agent = json!({
+        "name": "Social: Rowan Vale", "tracks": ["fiction", "products", "social"], "writeTracks": ["social"],
+        "accounts": ["Rowan Vale author page", "@RowanVale"],
+        "tools": ["list_items", "get_item", "get_answers", "add_item", "request_approval"],
+        "schedule": {"days": ["sun"], "time": "08:15"}, "enabled": true,
+    });
+    let id = agent_command(&pc, "save_agent", &json!({"agent": agent}), "desktop").unwrap().as_str().unwrap().to_string();
+    w.sync(&pc);
+    let a = w.server().load().unwrap().agents.into_iter().find(|a| a.id == id).unwrap();
+    let mut ctx = Ctx::scoped(w.server(), agents::key_scope(&a).scope());
+
+    // It can't add a card outside Social, or change a fiction card.
+    assert!(ctx.call("add_item", &json!({"title": "x", "track": "fiction"})).is_err());
+    assert!(ctx.call("request_approval", &json!({"id": "pucking-power-plays", "from": "Social: Rowan Vale", "tool": "post", "account": "@RowanVale", "text": "x"})).is_err());
+    // It drafts on Social, for its own account (case and spacing don't matter).
+    ctx.call("add_item", &json!({"title": "Post draft: Rowan Vale, Tue", "track": "social", "stage": "drafted", "byline": "Rowan Vale"})).unwrap();
+    let card = w.server().load().unwrap().projects.iter().find(|p| p.title.starts_with("Post draft")).unwrap().id.clone();
+    let ok = ctx.call("request_approval", &json!({"id": card, "from": "Social: Rowan Vale", "tool": "post (draft only)", "account": " @rowanvale ", "text": "Pucking Power Plays is out now.", "when": "Tue 9:00 AM"})).unwrap();
+    // But never for another identity's account.
+    let err = ctx.call("request_approval", &json!({"id": card, "from": "Social: Rowan Vale", "tool": "post", "account": "@AuthorHandle", "text": "x"})).unwrap_err();
+    assert!(err.contains("only ask approval for these accounts"), "{err}");
+
+    // Deciding marks the card; nothing else happens.
+    let aid = ok.split(|c: char| c.is_whitespace() || c == '.').find(|w| w.starts_with("a-")).unwrap().to_string();
+    w.hub.lock().unwrap().reconcile().unwrap();
+    w.sync(&pc);
+    board_core::commands::decide_approval(&pc, &aid, "approve", "", "desktop").unwrap();
+    let c = pc.load().unwrap().get(&card).unwrap().clone();
+    assert_eq!(c.status, "Approved; waiting to be carried out.");
+    assert!(c.log.last().unwrap().t.starts_with("Approved on the desktop: post (draft only), @rowanvale"), "{:?}", c.log);
+    w.sync(&pc);
+    assert_eq!(w.server().load().unwrap().get(&card).unwrap().status, "Approved; waiting to be carried out.");
 }

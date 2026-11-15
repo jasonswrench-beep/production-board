@@ -27,6 +27,10 @@ pub struct Scope {
     pub write_cards: Option<Vec<String>>,
     /// Tools it may call; None means every tool.
     pub tools: Option<Vec<String>>,
+    /// Tracks it may change or add cards on; None means every track it can see.
+    pub write_tracks: Option<Vec<String>>,
+    /// Accounts it may ask approval to act on; None means any.
+    pub accounts: Option<Vec<String>>,
 }
 
 impl Scope {
@@ -34,7 +38,7 @@ impl Scope {
         Scope::default()
     }
     pub fn is_full(&self) -> bool {
-        !self.read_only && self.tracks.is_none() && self.write_cards.is_none() && self.tools.is_none()
+        !self.read_only && self.tracks.is_none() && self.write_cards.is_none() && self.tools.is_none() && self.write_tracks.is_none() && self.accounts.is_none()
     }
     pub fn offers(&self, tool: &str) -> bool {
         (!self.read_only || READ_TOOLS.contains(&tool)) && self.tools.as_ref().is_none_or(|t| t.iter().any(|x| x == tool))
@@ -42,6 +46,19 @@ impl Scope {
     fn check_card(&self, id: &str) -> Result<(), String> {
         match &self.write_cards {
             Some(c) if !c.iter().any(|x| x == id) => Err("This access key can't change that card.".into()),
+            _ => Ok(()),
+        }
+    }
+    fn check_write_track(&self, track: &str) -> Result<(), String> {
+        match &self.write_tracks {
+            Some(t) if !t.iter().any(|x| x == track) => Err(format!("This access key can't change cards on the {} track.", model::track(track).map(|t| t.label).unwrap_or(track))),
+            _ => Ok(()),
+        }
+    }
+    fn check_account(&self, account: &str) -> Result<(), String> {
+        let norm = |s: &str| s.trim().to_lowercase();
+        match &self.accounts {
+            Some(a) if !a.iter().any(|x| norm(x) == norm(account)) => Err(format!("This access key can only ask approval for these accounts: {}.", a.join(", "))),
             _ => Ok(()),
         }
     }
@@ -237,6 +254,17 @@ impl Ctx {
     }
 
     /// Resolve an id or title among the items this caller may see.
+    /// Whether this caller may change the card: its own cards and tracks.
+    fn check_writable(&self, id: &str) -> Result<(), String> {
+        self.scope.check_card(id)?;
+        if self.scope.write_tracks.is_some() {
+            let b = self.board()?;
+            let track = b.get(id).map(|c| c.track.clone()).unwrap_or_default();
+            self.scope.check_write_track(&track)?;
+        }
+        Ok(())
+    }
+
     fn resolve(&self, key: &str) -> Result<String, String> {
         ops::resolve(&self.board()?, key)
     }
@@ -306,20 +334,24 @@ impl Ctx {
             }
             "update_item" => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;
-                self.scope.check_card(&id)?;
+                self.check_writable(&id)?;
                 let fields = a.get("fields").and_then(Value::as_object).cloned().ok_or("update_item needs a fields object.")?;
                 if let Some(t) = fields.get("track").and_then(Value::as_str) {
-                    self.scope.check_track(model::find_track(t).map(|t| t.key).unwrap_or(t))?;
+                    let k = model::find_track(t).map(|t| t.key).unwrap_or(t);
+                    self.scope.check_track(k)?;
+                    self.scope.check_write_track(k)?;
                 }
                 self.write(|_| Ok(Op::Update { id: id.clone(), fields: fields.clone() }))
             }
             "move_item" => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;
-                self.scope.check_card(&id)?;
+                self.check_writable(&id)?;
                 let stage = s("stage").ok_or("move_item needs a stage.")?;
                 let track = s("track");
                 if let Some(t) = track.as_deref().filter(|t| !t.trim().is_empty()) {
-                    self.scope.check_track(model::find_track(t).map(|t| t.key).unwrap_or(t))?;
+                    let k = model::find_track(t).map(|t| t.key).unwrap_or(t);
+                    self.scope.check_track(k)?;
+                    self.scope.check_write_track(k)?;
                 }
                 self.write(|_| Ok(Op::Move { id: id.clone(), track: track.clone(), stage: stage.clone() }))
             }
@@ -334,12 +366,13 @@ impl Ctx {
                 };
                 if !track.is_empty() {
                     self.scope.check_track(track)?;
+                    self.scope.check_write_track(track)?;
                 }
                 self.write(|b| Ok(Op::Add { item: ops::new_item(b, &a, &today)? }))
             }
             "log_activity" => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;
-                self.scope.check_card(&id)?;
+                self.check_writable(&id)?;
                 let text = s("text").ok_or("log_activity needs text.")?;
                 let (date, next, status) = (s("date"), s("next"), s("status"));
                 self.write(|_| Ok(Op::Log { id: id.clone(), text: text.clone(), date: date.clone(), next: next.clone(), status: status.clone() }))
@@ -359,8 +392,9 @@ impl Ctx {
             }
             "request_approval" => {
                 let card = self.resolve(&s("id").unwrap_or_default())?;
-                self.scope.check_card(&card)?;
+                self.check_writable(&card)?;
                 let action = Action { tool: s("tool").unwrap_or_default(), account: s("account").unwrap_or_default(), text: s("text").unwrap_or_default(), when: s("when").unwrap_or_default() };
+                self.scope.check_account(&action.account)?;
                 let from = s("from").unwrap_or_default();
                 let ap = self.store.modify(|b| inbox::request(b, &card, &from, action.clone()))?;
                 Ok(format!("Waiting for approval. Approval id: {}. It expires {} unless he extends it. Check his decision with get_answers.", ap.id, ap.expires_at))

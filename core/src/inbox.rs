@@ -247,7 +247,27 @@ pub fn decide(b: &mut Board, id: &str, decision: &str, text: &str, place: &str) 
     }
     a.decided_at = now_stamp();
     a.decided_where = clean_where(place);
+    // The card shows the decision too. Approving only records it: nothing
+    // outside the board happens here.
+    let (card, note) = (a.card_id.clone(), mark_text(a));
+    let status = if a.status == "approved" { "Approved; waiting to be carried out." } else { "Declined." };
+    if let Some(c) = b.get_mut(&card) {
+        c.push_log(&crate::today(), &note);
+        c.status = status.to_string();
+        c.touched = crate::today();
+    }
     Ok(())
+}
+
+fn mark_text(a: &Approval) -> String {
+    let what = [a.action.tool.as_str(), a.action.account.as_str()].iter().filter(|s| !s.trim().is_empty()).cloned().collect::<Vec<_>>().join(", ");
+    let place = if a.decided_where == "web" { "on the web" } else { "on the desktop" };
+    let verb = if a.status == "approved" { if a.edited_text.is_empty() { "Approved" } else { "Approved with edits" } } else { "Declined" };
+    let mut t = format!("{verb} {place}: {}", if what.is_empty() { "the proposed action".to_string() } else { what });
+    if a.status == "declined" && !a.note.trim().is_empty() {
+        t.push_str(&format!(". Note: {}", clip(&a.note, 300)));
+    }
+    t
 }
 
 // ---------- sync rules ----------

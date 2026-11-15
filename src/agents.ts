@@ -6,7 +6,7 @@ import { $, call, el, errText, isWeb } from "./shared";
 
 interface Note { id: string; at: string; text: string; by: string }
 interface Agent {
-  id: string; name: string; tracks: string[]; writeCards: string[]; tools: string[]; instructions: string;
+  id: string; name: string; tracks: string[]; writeCards: string[]; writeTracks: string[]; accounts: string[]; tools: string[]; instructions: string;
   schedule: { days: string[]; time: string }; model: string; perRunCap: number; monthlyCap: number; maxTurns: number;
   enabled: boolean; memory: Note[]; keyId: string; spentThisMonth: number;
 }
@@ -145,9 +145,17 @@ function agentCard(a: Agent): HTMLElement {
   meta.textContent = `${scheduleText(a)} · ${modelLabel(a.model)} · ${money(a.spentThisMonth)}${a.monthlyCap > 0 ? ` of ${money(a.monthlyCap)}` : ""} this month · up to ${money(a.perRunCap)} a run`;
   li.appendChild(meta);
   const reach = el("p", "gmeta");
-  const tracks = a.tracks.length ? a.tracks.map((t) => hooks.tracks().find((x) => x.key === t)?.label ?? t).join(", ") : "every track";
+  const label = (t: string) => hooks.tracks().find((x) => x.key === t)?.label ?? t;
+  const tracks = a.tracks.length ? a.tracks.map(label).join(", ") : "every track";
   const writes = a.tools.some((t) => !["board_summary", "list_items", "get_item", "list_tracks", "get_answers"].includes(t));
-  reach.textContent = `Reads ${tracks}. ${writes ? (a.writeCards.length ? `Changes only ${a.writeCards.join(", ")}.` : "Can change cards on those tracks.") : "Read-only."}`;
+  let changes = "Read-only.";
+  if (writes) {
+    if (a.writeCards.length) changes = `Changes only ${a.writeCards.join(", ")}.`;
+    else if (a.writeTracks?.length) changes = `Changes and adds cards only on ${a.writeTracks.map(label).join(", ")}.`;
+    else changes = "Can change cards on those tracks.";
+  }
+  if (a.accounts?.length) changes += ` Proposes posts only for ${a.accounts.join(", ")}.`;
+  reach.textContent = `Reads ${tracks}. ${changes}`;
   li.appendChild(reach);
 
   const acts = el("div", "inline");
@@ -216,7 +224,7 @@ function agentCard(a: Agent): HTMLElement {
 function editor(a: Agent | null): HTMLElement {
   const li = el("li", "gagent gedit");
   const v: Agent = a ?? {
-    id: "", name: "", tracks: [], writeCards: [], tools: ["board_summary", "list_items", "get_item", "list_tracks"], instructions: "",
+    id: "", name: "", tracks: [], writeCards: [], writeTracks: [], accounts: [], tools: ["board_summary", "list_items", "get_item", "list_tracks"], instructions: "",
     schedule: { days: [], time: "08:00" }, model: data!.models[1]?.id ?? "", perRunCap: 0.5, monthlyCap: 5, maxTurns: 12, enabled: true,
     memory: [], keyId: "", spentThisMonth: 0,
   };
@@ -272,6 +280,15 @@ function editor(a: Agent | null): HTMLElement {
   }
   li.appendChild(tr);
 
+  const wt = el("fieldset", "gdays");
+  wt.appendChild(el("legend", null, "Tracks it may change or add cards on (none ticked = the tracks it can see)"));
+  const writeBoxes: Record<string, HTMLInputElement> = {};
+  for (const t of hooks.tracks()) {
+    const l = el("label", "check"); const b = el("input"); b.type = "checkbox"; b.checked = (v.writeTracks ?? []).includes(t.key);
+    writeBoxes[t.key] = b; l.append(b, document.createTextNode(" " + t.label)); wt.appendChild(l);
+  }
+  li.appendChild(wt);
+
   const tl2 = el("fieldset", "gtools");
   tl2.appendChild(el("legend", null, "Board tools it may use"));
   const toolBoxes: Record<string, HTMLInputElement> = {};
@@ -282,6 +299,8 @@ function editor(a: Agent | null): HTMLElement {
   li.appendChild(tl2);
   const cards = el("input"); cards.value = v.writeCards.join(", "); cards.spellcheck = false;
   li.appendChild(f("Cards it may change", cards, "Card ids, separated by commas. Leave empty to let it change any card on its tracks."));
+  const accts = el("textarea"); accts.rows = 2; accts.value = (v.accounts ?? []).join("\n"); accts.spellcheck = false;
+  li.appendChild(f("Accounts it may propose actions for", accts, "One per line, exactly as it should name them. Leave empty for any. Its approval requests for any other account are refused."));
   li.appendChild(el("p", "hint", "It can never send, post, pay for or delete anything outside the board."));
 
   const m = el("p", "msg"); m.id = "ge-msg"; m.hidden = true;
@@ -296,6 +315,8 @@ function editor(a: Agent | null): HTMLElement {
       tracks: Object.keys(trackBoxes).filter((k) => trackBoxes[k].checked),
       tools: Object.keys(toolBoxes).filter((k) => toolBoxes[k].checked),
       writeCards: cards.value.split(",").map((s) => s.trim()).filter(Boolean),
+      writeTracks: Object.keys(writeBoxes).filter((k) => writeBoxes[k].checked),
+      accounts: accts.value.split("\n").map((s) => s.trim()).filter(Boolean),
     };
     if (!agent.name) { msg("ge-msg", "Give the agent a name.", true); return; }
     if (await act("save_agent", { agent }, "ge-msg") !== FAIL) { editing = null; render(); }

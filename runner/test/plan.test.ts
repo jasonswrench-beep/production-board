@@ -25,6 +25,8 @@ test("a scheduled run is due once, on its day, after its time", () => {
   assert.equal(dueSlot(a, [], new Date("2026-11-16T19:30:00Z")), null, "too late to catch up");
   assert.equal(dueSlot(a, [run({ slot: "2026-11-16 07:00", status: "skipped" })], new Date("2026-11-16T12:05:00Z")), null, "already handled");
   assert.equal(dueSlot(a, [], new Date("2026-11-17T12:00:00Z")), null, "Tuesday");
+  assert.equal(dueSlot(a, [run({ trigger: "manual", requestedAt: "2026-11-16T07:30:00.000-05:00" })], new Date("2026-11-16T12:45:00Z")), null, "Run now after 7:00 stands in");
+  assert.equal(dueSlot(a, [run({ trigger: "manual", requestedAt: "2026-11-16T06:30:00.000-05:00" })], new Date("2026-11-16T12:05:00Z")), "2026-11-16 07:00", "a run before 7:00 doesn't");
   assert.equal(dueSlot(agent({ enabled: false }), [], new Date("2026-11-16T12:00:00Z")), null, "switched off");
   assert.equal(dueSlot(agent({ schedule: { days: [], time: "" } }), [], new Date("2026-11-16T12:00:00Z")), null, "no schedule");
 });

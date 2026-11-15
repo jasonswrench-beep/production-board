@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "board-core"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "production-board"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "board-core",
  "chrono",

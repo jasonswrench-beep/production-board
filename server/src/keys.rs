@@ -38,17 +38,20 @@ pub struct KeyEntry {
     pub agent: String,
     pub cards: Vec<String>,
     pub tools: Vec<String>,
+    pub write_tracks: Vec<String>,
+    pub accounts: Vec<String>,
 }
 
 impl KeyEntry {
     pub fn scope(&self) -> Scope {
-        let agent = !self.agent.is_empty();
-        Scope {
-            read_only: !self.write,
-            tracks: if self.tracks.is_empty() { None } else { Some(self.tracks.clone()) },
-            write_cards: if agent && !self.cards.is_empty() { Some(self.cards.clone()) } else { None },
-            tools: if agent { Some(self.tools.clone()) } else { None },
+        if !self.agent.is_empty() {
+            return self.agent_scope().scope();
         }
+        Scope { read_only: !self.write, tracks: if self.tracks.is_empty() { None } else { Some(self.tracks.clone()) }, ..Default::default() }
+    }
+
+    fn agent_scope(&self) -> board_core::agents::KeyScope {
+        board_core::agents::KeyScope { write: self.write, tracks: self.tracks.clone(), cards: self.cards.clone(), tools: self.tools.clone(), write_tracks: self.write_tracks.clone(), accounts: self.accounts.clone() }
     }
 
     /// The entry as shown to the owner: everything but the hash.
@@ -138,8 +141,8 @@ impl Keys {
         self.list.retain(|k| k.agent.is_empty() || live.contains(&k.agent.as_str()));
         let mut changed = self.list.len() != before;
         for a in agents.iter().filter(|a| a.is_live()) {
-            let (write, tracks, cards, tools) = board_core::agents::key_scope(a);
-            let wanted = |k: &KeyEntry| k.agent == a.id && k.write == write && k.tracks == tracks && k.cards == cards && k.tools == tools;
+            let want = board_core::agents::key_scope(a);
+            let wanted = |k: &KeyEntry| k.agent == a.id && k.agent_scope() == want;
             let held = have.get(&a.id);
             if self.list.iter().any(|k| wanted(k) && held == Some(&k.id)) {
                 // The runner holds the current key; drop any older ones.
@@ -154,13 +157,15 @@ impl Keys {
                 id: format!("k{}", &crate::random_token()[..10]),
                 name: format!("Agent: {}", a.name),
                 sha256: crate::hex(&crate::sha256(key.as_bytes())),
-                write,
-                tracks,
+                write: want.write,
+                tracks: want.tracks.clone(),
                 created: today.to_string(),
                 last_used: String::new(),
                 agent: a.id.clone(),
-                cards,
-                tools,
+                cards: want.cards.clone(),
+                tools: want.tools.clone(),
+                write_tracks: want.write_tracks.clone(),
+                accounts: want.accounts.clone(),
             };
             out.push((a.id.clone(), entry.id.clone(), key));
             self.list.push(entry);

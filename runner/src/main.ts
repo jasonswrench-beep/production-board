@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { runAgent } from "./agent.js";
 import { type Agent, budgetFor, dueSlot, type Run, stamp } from "./plan.js";
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 const POLL_MS = 30_000;
 
 interface Secrets {

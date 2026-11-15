@@ -11,7 +11,9 @@ use std::sync::Mutex;
 const SERVER: &str = "https://board.test";
 
 fn temp(name: &str) -> Store {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    // Tests run in parallel; a counter keeps two folders made at the same instant apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = format!("{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
     let d = std::env::temp_dir().join(format!("pb-inbox-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();

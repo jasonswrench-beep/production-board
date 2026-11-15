@@ -75,6 +75,11 @@ pub struct Agent {
     pub tracks: Vec<String>,
     /// Cards it may change; empty means any card on its tracks.
     pub write_cards: Vec<String>,
+    /// Tracks it may change or add cards on; empty means every track it sees.
+    pub write_tracks: Vec<String>,
+    /// Accounts it may ask approval to act on (e.g. a pen name's pages);
+    /// empty means any.
+    pub accounts: Vec<String>,
     /// Board tools it may use (see AGENT_TOOLS).
     pub tools: Vec<String>,
     pub instructions: String,
@@ -183,6 +188,17 @@ impl Agent {
         self.tracks = tracks;
         self.write_cards = self.write_cards.iter().map(|c| clip(c, 200)).filter(|c| !c.is_empty()).take(50).collect();
         self.write_cards.dedup();
+        let mut wt: Vec<String> = Vec::new();
+        for t in &self.write_tracks {
+            if let Some(d) = crate::model::find_track(t) {
+                if !wt.iter().any(|x| x == d.key) {
+                    wt.push(d.key.to_string());
+                }
+            }
+        }
+        self.write_tracks = wt;
+        self.accounts = self.accounts.iter().map(|a| clip(a, 120)).filter(|a| !a.is_empty()).take(20).collect();
+        self.accounts.dedup();
         let mut tools: Vec<String> = Vec::new();
         for t in AGENT_TOOLS {
             if self.tools.iter().any(|x| x == t) {
@@ -452,10 +468,28 @@ pub fn add_summary_helper(b: &mut Board) -> Result<String, String> {
 
 // ---------- what the runner sees and records ----------
 
-/// The scope an agent's board key should have: (write, tracks, cards, tools).
-pub fn key_scope(a: &Agent) -> (bool, Vec<String>, Vec<String>, Vec<String>) {
+/// The access an agent's board key should have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyScope {
+    pub write: bool,
+    pub tracks: Vec<String>,
+    pub cards: Vec<String>,
+    pub tools: Vec<String>,
+    pub write_tracks: Vec<String>,
+    pub accounts: Vec<String>,
+}
+
+pub fn key_scope(a: &Agent) -> KeyScope {
     let write = a.tools.iter().any(|t| !crate::tools::READ_TOOLS.contains(&t.as_str()));
-    (write, a.tracks.clone(), a.write_cards.clone(), a.tools.clone())
+    KeyScope { write, tracks: a.tracks.clone(), cards: a.write_cards.clone(), tools: a.tools.clone(), write_tracks: a.write_tracks.clone(), accounts: a.accounts.clone() }
+}
+
+impl KeyScope {
+    /// The board's tool scope for this access.
+    pub fn scope(&self) -> crate::tools::Scope {
+        let some = |v: &Vec<String>| if v.is_empty() { None } else { Some(v.clone()) };
+        crate::tools::Scope { read_only: !self.write, tracks: some(&self.tracks), write_cards: some(&self.cards), tools: Some(self.tools.clone()), write_tracks: some(&self.write_tracks), accounts: some(&self.accounts) }
+    }
 }
 
 /// The runner records a run: a new scheduled one, or progress on any run.

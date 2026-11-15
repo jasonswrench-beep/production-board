@@ -60,7 +60,10 @@ export function dueSlot(a: Agent, runs: Run[], now: Date): string | null {
   const at = h * 60 + m;
   if (e.minutes < at || e.minutes - at > CATCH_UP_MINUTES) return null;
   const slot = `${e.date} ${a.schedule.time}`;
-  return runs.some((r) => r.agentId === a.id && r.slot === slot) ? null : slot;
+  // A run asked for after the slot's time (Run now) stands in for it.
+  const slotMs = now.getTime() - (e.minutes - at) * 60_000 - now.getUTCSeconds() * 1000 - now.getUTCMilliseconds();
+  const handled = runs.some((r) => r.agentId === a.id && (r.slot === slot || Date.parse(r.requestedAt) >= slotMs));
+  return handled ? null : slot;
 }
 
 export function spent(runs: Run[], month: string, agentId?: string): number {
