@@ -10,6 +10,7 @@ import { call, $, el, errText, lsGet, lsSet, isWeb, onBoardChanged, type Item, t
 import { setupAssistant } from "./assistant";
 import { setupSettings } from "./settings";
 import { setupSync } from "./sync";
+import { setupInbox, setRecords, renderWaiting, renderCardWaiting, waitingCount, type QuestionRec, type ApprovalRec } from "./inbox";
 
 type Stage = [string, string];
 interface TrackDef { label: string; short: string; stages: Stage[] }
@@ -104,6 +105,8 @@ function renderTally() {
   if (!state.loaded || !state.summary || !state.exists) { t.appendChild(el("span", null, "Everything in flight, by track and stage.")); return; }
   const s = el("span"); s.appendChild(el("b", null, String(state.summary.inFlight))); s.appendChild(document.createTextNode(" in flight")); t.appendChild(s);
   const d = el("span"); d.appendChild(el("b", null, String(state.summary.decisionsWaiting))); d.appendChild(document.createTextNode(" decisions waiting on you")); t.appendChild(d);
+  const n = waitingCount();
+  if (n) { const w = el("span"); w.appendChild(el("b", null, String(n))); w.appendChild(document.createTextNode(n === 1 ? " question or approval" : " questions and approvals")); t.appendChild(w); }
 }
 
 function rowItem(p: Item, sub: string, val: string, valCls: string) {
@@ -165,6 +168,8 @@ function cardFor(p: Item, finalCol: boolean) {
     if (due != null) { const dl = el("span", "cdue " + dueClass(due), dueText(p.dueDate)); if (p.dueLabel) dl.title = p.dueLabel; b.appendChild(dl); }
     if (p.next) { const n = el("span", "cn"); n.appendChild(el("i", null, "Next: ")); n.appendChild(document.createTextNode(p.next)); b.appendChild(n); }
     const f = el("span", "cf");
+    const w = waitingCount(p.id);
+    if (w) f.appendChild(el("span", "wbadge", w + " waiting on you"));
     if (p.open.length) f.appendChild(el("span", "dec", p.open.length + " to decide"));
     if (p.words) f.appendChild(el("span", null, p.words));
     const d = daysSince(p.touched);
@@ -296,6 +301,7 @@ function renderAll() {
   $("filters").hidden = !state.exists;
   $("boards").hidden = cal;
   $("cal").hidden = !state.exists || !cal;
+  renderWaiting(state.exists);
   renderTally(); renderWeek(); renderFilters(); renderView(); renderSectionChoosers();
 }
 
@@ -305,8 +311,10 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const r = await call<{ projects: Item[]; summary: Summary; exists: boolean }>("load_board");
+    const r = await call<{ projects: Item[]; summary: Summary; exists: boolean; questions?: QuestionRec[]; approvals?: ApprovalRec[] }>("load_board");
     state.projects = r.projects; state.summary = r.summary; state.exists = r.exists; state.loaded = true;
+    setRecords(r.questions, r.approvals);
+    if (current && $<HTMLDialogElement>("dlg").open) renderCardWaiting(current.id);
     if (!r.exists) { setStatus(""); await showWelcome(); }
     else setStatus(state.projects.length ? "" : "No projects on the board yet. Use Add item to put the first one on.");
     $("note").hidden = !state.exists || !state.projects.length || lsGet("pb-note") !== "show";
@@ -486,6 +494,7 @@ function openDialog(p: Item | null) {
   val("f-open").value = p ? p.open.join("\n") : ""; val("f-decisions").value = p ? p.decisions.join("\n") : "";
   val("f-words").value = p ? p.words : ""; val("f-touched").value = p ? p.touched : todayISO();
   val("f-dueLabel").value = p ? p.dueLabel : ""; val("f-dueDate").value = p ? p.dueDate : ""; $("f-due-hint").textContent = dueHint(val("f-dueDate").value); val("f-files").value = p ? p.files : ""; val("f-links").value = p ? (p.links || []).join("\n") : "";
+  renderCardWaiting(p ? p.id : null);
   const lg = $("d-log"); lg.textContent = "";
   (p ? p.log : []).slice(-6).reverse().forEach((e) => { if (e && e.t) lg.appendChild(el("li", null, (fmt(e.d) || "") + "  " + e.t)); });
   $("d-remove").hidden = !p; $("d-confirm").hidden = true; showMsg(""); $<HTMLButtonElement>("d-save").disabled = false;
@@ -552,6 +561,7 @@ function wire() {
 
 async function boot() {
   wire();
+  setupInbox({ openCard: (id) => { const p = byId(id); if (p) openDialog(p); }, refresh });
   try { info = await call<Info>("app_info"); }
   catch (e) { setStatus("The app couldn't start its data layer: " + errText(e), true); return; }
   info.tracks.forEach((t) => { TRACKS[t.key] = { label: t.label, short: t.short, stages: t.stages }; });

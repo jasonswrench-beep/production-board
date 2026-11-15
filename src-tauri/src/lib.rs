@@ -67,6 +67,18 @@ fn delete_item(state: State<AppState>, id: String) -> Result<(), String> {
     commands::delete_item(&state.store, &id)
 }
 
+/// The owner answers a question from the Waiting on you list or a card.
+#[tauri::command]
+fn answer_question(state: State<AppState>, id: String, answer: String) -> Result<(), String> {
+    commands::answer_question(&state.store, &id, &answer, "desktop")
+}
+
+/// The owner approves, declines, edits or extends a proposed action.
+#[tauri::command]
+fn decide_approval(state: State<AppState>, id: String, decision: String, text: String) -> Result<(), String> {
+    commands::decide_approval(&state.store, &id, &decision, &text, "desktop")
+}
+
 #[tauri::command]
 fn start_empty(state: State<AppState>) -> Result<(), String> {
     state.store.create_empty()
@@ -445,7 +457,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, load_board, save_item, move_item, delete_item, start_empty, find_seed, import_file, export_board, reveal_data,
+            app_info, load_board, save_item, move_item, delete_item, answer_question, decide_approval, start_empty, find_seed, import_file, export_board, reveal_data,
             get_settings, set_settings, set_api_key, clear_api_key, pick_agent, test_agent, agent_status, agent_sign_in, connect_agent,
             assistant_send, assistant_stop, assistant_reset, apply_changes, undo_changes,
             sync_status, sync_now, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys

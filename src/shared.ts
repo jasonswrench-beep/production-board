@@ -19,8 +19,10 @@ export const isWeb = !("__TAURI_INTERNALS__" in window);
 export async function call<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isWeb) return invoke<T>(cmd, args);
   const r = await fetch("/api/call/" + cmd, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args ?? {}), credentials: "same-origin" });
-  if (r.status === 401) { location.href = "/login"; throw "You've been signed out."; }
   const j = await r.json().catch(() => null);
+  // Answering and approving need a recent sign-in; the caller asks for the password.
+  if (r.status === 401 && j && j.reauth) throw { reauth: true, message: j.error };
+  if (r.status === 401) { location.href = "/login"; throw "You've been signed out."; }
   if (!r.ok) throw (j && j.error) || "The server answered with an error.";
   return j as T;
 }

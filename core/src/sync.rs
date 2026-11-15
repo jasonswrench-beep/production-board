@@ -18,7 +18,13 @@
 //! Only the same field changed differently on both sides, or a card edited
 //! on one side and deleted on the other, becomes a conflict that waits for
 //! the owner to choose. Nothing is ever overwritten silently.
+//!
+//! Questions and approvals (inbox.rs) travel in the same round trip and share
+//! the same numbering, but follow a simpler rule: the server's copy is the
+//! record. A client sends the ones it created or decided; the server keeps the
+//! first decision it receives and sends its copy back, which the client takes.
 
+use crate::inbox::{self, Approval, Question};
 use crate::model::{Item, LogEntry, LOG_KEEP};
 use crate::store::{Board, Store};
 use serde::{Deserialize, Serialize};
@@ -42,6 +48,11 @@ pub struct PushChange {
 pub struct SyncRequest {
     pub since: u64,
     pub push: Vec<PushChange>,
+    /// Questions and approvals created or decided on this computer.
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    #[serde(default)]
+    pub approvals: Vec<Approval>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -63,6 +74,12 @@ pub struct SyncResponse {
     pub changes: Vec<Change>,
     pub accepted: Vec<Accepted>,
     pub rejected: Vec<String>,
+    /// The server's copy of every question and approval changed since the
+    /// client's number, plus every one the client sent.
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    #[serde(default)]
+    pub approvals: Vec<Approval>,
 }
 
 // ---------- server side ----------
@@ -76,6 +93,9 @@ pub struct Index {
     /// tracks can report its deletion. Older tombstones may lack one.
     #[serde(default)]
     pub deleted_tracks: BTreeMap<String, String>,
+    /// Questions ("q:<id>") and approvals ("a:<id>") by their latest change.
+    #[serde(default)]
+    pub records: BTreeMap<String, u64>,
 }
 
 impl Index {
@@ -92,6 +112,13 @@ pub struct Hub {
     pub store: Store,
     pub index: Index,
     known: HashMap<String, Item>,
+    known_records: HashMap<String, Value>,
+}
+
+fn record_keys(b: &Board) -> Vec<(String, Value)> {
+    let q = b.questions.iter().map(|q| (format!("q:{}", q.id), serde_json::to_value(q).unwrap()));
+    let a = b.approvals.iter().map(|a| (format!("a:{}", a.id), serde_json::to_value(a).unwrap()));
+    q.chain(a).collect()
 }
 
 impl Hub {
@@ -104,8 +131,9 @@ impl Hub {
         let board = store.load()?;
         // Items the index already numbers are taken as known, so a restart
         // doesn't renumber the whole board.
+        let known_records = record_keys(&board).into_iter().filter(|(k, _)| index.records.contains_key(k)).collect();
         let known = board.projects.into_iter().filter(|it| index.items.contains_key(&it.id)).map(|it| (it.id.clone(), it)).collect();
-        let mut hub = Hub { store, index, known };
+        let mut hub = Hub { store, index, known, known_records };
         hub.reconcile()?;
         Ok(hub)
     }
@@ -149,6 +177,14 @@ impl Hub {
             }
             changed = true;
         }
+        for (k, v) in record_keys(b) {
+            if self.known_records.get(&k) != Some(&v) || !self.index.records.contains_key(&k) {
+                self.index.seq += 1;
+                self.index.records.insert(k.clone(), self.index.seq);
+                self.known_records.insert(k, v);
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -183,6 +219,7 @@ impl Hub {
                     rejected.push(ch.id.clone());
                 }
             }
+            inbox::absorb_pushed(b, &req.questions, &req.approvals);
             Ok(())
         })?;
         self.reconcile()?;
@@ -191,7 +228,27 @@ impl Hub {
         let mut ids: Vec<(&String, u64)> = self.index.items.iter().chain(self.index.deleted.iter()).filter(|(id, s)| **s > req.since || rejected.contains(id)).map(|(id, s)| (id, *s)).collect();
         ids.sort_by_key(|x| x.1);
         let changes = ids.into_iter().map(|(id, seq)| Change { id: id.clone(), seq, item: board.get(id).cloned() }).collect();
-        Ok(SyncResponse { seq: self.index.seq, changes, accepted, rejected })
+        let sent_q: HashSet<&str> = req.questions.iter().map(|q| q.id.as_str()).collect();
+        let sent_a: HashSet<&str> = req.approvals.iter().map(|a| a.id.as_str()).collect();
+        let newer = |k: String| self.index.records.get(&k).is_some_and(|s| *s > req.since);
+        let questions = board.questions.iter().filter(|q| sent_q.contains(q.id.as_str()) || newer(format!("q:{}", q.id))).cloned().collect();
+        let approvals = board.approvals.iter().filter(|a| sent_a.contains(a.id.as_str()) || newer(format!("a:{}", a.id))).cloned().collect();
+        Ok(SyncResponse { seq: self.index.seq, changes, accepted, rejected, questions, approvals })
+    }
+
+    /// Questions and approvals changed after `since` that `scope` may see.
+    /// Ones not tied to a card are shown only to keys covering every track.
+    pub fn records_since(&mut self, since: u64, scope: &crate::tools::Scope) -> Result<(Vec<Value>, Vec<Value>), String> {
+        self.reconcile()?;
+        let board = self.store.load()?;
+        let visible = |card: &str| match board.get(card) {
+            Some(c) => scope.allows(&c.track),
+            None => scope.tracks.is_none(),
+        };
+        let newer = |k: String| self.index.records.get(&k).is_some_and(|s| *s > since);
+        let qs = board.questions.iter().filter(|q| visible(&q.card_id) && newer(format!("q:{}", q.id))).map(|q| inbox::question_json(q, &board)).collect();
+        let aps = board.approvals.iter().filter(|a| visible(&a.card_id) && newer(format!("a:{}", a.id))).map(|a| inbox::approval_json(a, &board)).collect();
+        Ok((qs, aps))
     }
 
     /// Everything that changed after `since`, limited to what `scope` may
@@ -325,6 +382,8 @@ pub struct ClientState {
     pub conflicts: BTreeMap<String, Conflict>,
     pub last_sync: String,
     pub last_error: String,
+    /// The server's last copy of each question ("q:<id>") and approval ("a:<id>").
+    pub records: BTreeMap<String, Value>,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -379,6 +438,49 @@ impl ClientState {
             }
         }
         out
+    }
+
+    /// Questions and approvals that differ from the server's last copy.
+    pub fn pending_records(&self, board: &Board) -> (Vec<Question>, Vec<Approval>) {
+        let differs = |k: String, v: Value| self.records.get(&k) != Some(&v);
+        let qs = board.questions.iter().filter(|q| differs(format!("q:{}", q.id), serde_json::to_value(q).unwrap())).cloned().collect();
+        let aps = board.approvals.iter().filter(|a| differs(format!("a:{}", a.id), serde_json::to_value(a).unwrap())).cloned().collect();
+        (qs, aps)
+    }
+
+    /// Take the server's copies. A record changed here while the round trip
+    /// was under way keeps its local change, to be sent next time.
+    pub fn absorb_records(&mut self, b: &mut Board, sent_q: &[Question], sent_a: &[Approval], resp: &SyncResponse) -> bool {
+        let mut more = false;
+        for q in &resp.questions {
+            let k = format!("q:{}", q.id);
+            let i = b.questions.iter().position(|x| x.id == q.id);
+            let moved = i.is_some_and(|i| {
+                let local = &b.questions[i];
+                sent_q.iter().find(|s| s.id == q.id) != Some(local) && self.records.get(&k) != Some(&serde_json::to_value(local).unwrap())
+            });
+            self.records.insert(k, serde_json::to_value(q).unwrap());
+            match i {
+                Some(_) if moved => more = true,
+                Some(i) => b.questions[i] = q.clone(),
+                None => b.questions.push(q.clone()),
+            }
+        }
+        for a in &resp.approvals {
+            let k = format!("a:{}", a.id);
+            let i = b.approvals.iter().position(|x| x.id == a.id);
+            let moved = i.is_some_and(|i| {
+                let local = &b.approvals[i];
+                sent_a.iter().find(|s| s.id == a.id) != Some(local) && self.records.get(&k) != Some(&serde_json::to_value(local).unwrap())
+            });
+            self.records.insert(k, serde_json::to_value(a).unwrap());
+            match i {
+                Some(_) if moved => more = true,
+                Some(i) => b.approvals[i] = a.clone(),
+                None => b.approvals.push(a.clone()),
+            }
+        }
+        more
     }
 
     fn set_base(&mut self, id: &str, seq: u64, item: Option<Item>) {
@@ -466,15 +568,17 @@ fn put_or_remove(b: &mut Board, id: &str, item: Option<Item>) {
 pub fn sync_with(store: &Store, server: &str, send: &mut dyn FnMut(&SyncRequest) -> Result<SyncResponse, String>) -> Result<Report, String> {
     let mut report = Report::default();
     for _ in 0..3 {
-        let (since, push) = {
+        let (since, push, questions, approvals) = {
             let st = ClientState::load(store, server);
             let board = store.load()?;
-            (st.last_seq, st.pending_push(&board))
+            let (q, a) = st.pending_records(&board);
+            (st.last_seq, st.pending_push(&board), q, a)
         };
-        let resp = send(&SyncRequest { since, push: push.clone() })?;
+        let resp = send(&SyncRequest { since, push: push.clone(), questions: questions.clone(), approvals: approvals.clone() })?;
         let more = store.modify_if_changed(|b| {
             let mut st = ClientState::load(store, server);
-            let more = st.absorb(b, &push, &resp, &mut report);
+            let more_records = st.absorb_records(b, &questions, &approvals, &resp);
+            let more = st.absorb(b, &push, &resp, &mut report) || more_records;
             st.last_sync = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             st.last_error.clear();
             st.save(store)?;

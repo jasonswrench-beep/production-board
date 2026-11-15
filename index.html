@@ -51,6 +51,11 @@
     <button type="button" id="note-x">Got it</button>
   </div>
 
+  <section class="wait" id="wait" hidden aria-labelledby="wait-h">
+    <div class="whead"><h2 id="wait-h">Waiting on you</h2><span class="wcount" id="wait-n" aria-label="items waiting">0</span></div>
+    <ol class="wlist" id="wait-list"></ol>
+  </section>
+
   <section class="week" id="week" aria-label="This week">
     <div class="list"><h2>Closest to finished</h2><p class="why">One or two stages from done.</p><ol id="l-close"></ol></div>
     <div class="list"><h2>Due dates</h2><p class="why">Deadlines, release dates and terms.</p><ol id="l-due"></ol></div>
@@ -122,6 +127,10 @@
       <div class="f wide"><label for="f-files">Where the files live</label><input id="f-files" maxlength="300" placeholder="Folder path, and which computer"></div>
       <div class="f wide"><label for="f-links">Links</label><textarea id="f-links" rows="2" maxlength="3000" spellcheck="false"></textarea><small>One per line: a web address, or a label, then a bar, then the address (Spec | https://…). For notes, decisions and sources kept elsewhere.</small></div>
     </div>
+    <div class="cwait" id="d-wait" hidden>
+      <h3 id="d-wait-h">Waiting on you</h3>
+      <ol class="wlist" id="d-wait-list"></ol>
+    </div>
     <ul class="log" id="d-log" aria-label="Activity"></ul>
     <p class="msg" id="d-msg" hidden></p>
     <div class="confirm" id="d-confirm" hidden>
@@ -137,6 +146,16 @@
       <button class="btn quiet danger" type="button" id="d-remove">Remove</button>
       <button class="btn quiet" type="button" id="d-cancel">Close</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="rdlg" aria-labelledby="r-h">
+  <form class="dform" id="rform" method="dialog">
+    <h2 id="r-h">Enter the web password again</h2>
+    <p class="hint">For safety, answering and approving from a browser needs a sign-in from the last 12 hours.</p>
+    <div class="f"><label for="r-pw">Web password</label><input id="r-pw" type="password" autocomplete="current-password"></div>
+    <p class="msg" id="r-msg" hidden></p>
+    <div class="actions"><button class="btn primary" type="submit">Continue</button><button class="btn quiet" type="button" id="r-cancel">Cancel</button></div>
   </form>
 </dialog>
 

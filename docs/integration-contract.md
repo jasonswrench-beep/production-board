@@ -1,6 +1,6 @@
 # Integration contract: Production Board
 
-This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.4.0. Where this document and the code disagree, the code wins, so fix this document.
+This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.6.0. Where this document and the code disagree, the code wins, so fix this document.
 
 ## 1. What the board is responsible for
 
@@ -138,6 +138,7 @@ A limited key gets back:
 - The feed doesn't push anything. Poll it every few minutes, or before answering a question that needs the current state.
 - Deletions from before version 1.2.0 have no recorded track. A key limited to certain tracks never sees those deletions, but a key covering every track does.
 - Snapshots of board state should store the card's `seq` alongside it, which records when the snapshot was taken.
+- Since 1.6.0 the reply also has `questions` and `approvals`: those changed since `since`, in the same form `get_answers` returns. A key limited to some tracks sees only the ones on cards in its tracks.
 
 ### Board tools (for assistants)
 
@@ -151,6 +152,7 @@ Read tools:
 | `list_items` | `track`, `stage`, `query`, `include_finished` (all optional) | Compact rows: id, title, track, stage label, next step, dates, number of open questions |
 | `get_item` | `id` (id or exact title) | The full card |
 | `list_tracks` | none | Tracks and stages the key can see |
+| `get_answers` | `ids` (question and approval ids), or `from` (asker name) | Their current state: an open, stale or answered question with its answer; an open, approved, declined or expired approval with the text that would go out (`finalText`, which includes the owner's edits) |
 
 ## 6. Writing
 
@@ -162,6 +164,10 @@ Only keys allowed to change cards can write, and only on their tracks.
 | `update_item` | `id`, `fields` | Changes only the fields given (section 2). Lists have safer add and remove forms: `add_links` / `remove_links`, `add_open` / `resolve_open`, `add_decisions`. |
 | `move_item` | `id`, `stage`, optional `track` | Moves the card, sets `touched` and logs the move. A key limited to certain tracks can't move a card onto a track outside them. |
 | `add_item` | `title`, `track`, other fields | New card. Its id comes back in the reply text. |
+| `ask_owner` | `question`, `from`, optional `id` (card), `choices` | Puts the question, word for word, in the owner's Waiting on you list. Returns its id. A key limited to some tracks must name a card on them. |
+| `request_approval` | `id` (card), `from`, `tool`, `text`, optional `account`, `when` | Asks the owner to approve one exact action. Returns its id. Expires after 7 days unless he extends it. |
+
+**Approvals record a decision; they don't carry it out.** A connected system acts only on an approval whose status is `approved`, uses its `finalText`, acts once, and never acts on one that is declined or expired. The first decision to reach the server is the one that counts.
 
 Rules for a connected system:
 

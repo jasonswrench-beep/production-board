@@ -5,6 +5,7 @@
 //! later reads see them, and recorded as pending changes for the app to apply
 //! or put in front of the user for confirmation.
 
+use crate::inbox::{self, Action};
 use crate::lists;
 use crate::model::{self, Item, TRACKS};
 use crate::ops::{self, Op, Pending};
@@ -43,7 +44,7 @@ impl Scope {
 }
 
 /// Tools that only read the board.
-pub const READ_TOOLS: &[&str] = &["board_summary", "list_items", "get_item", "list_tracks"];
+pub const READ_TOOLS: &[&str] = &["board_summary", "list_items", "get_item", "list_tracks", "get_answers"];
 
 pub struct ToolDef {
     pub name: &'static str,
@@ -145,6 +146,38 @@ pub fn tool_defs(staged: bool) -> Vec<ToolDef> {
             schema: json!({"type": "object", "properties": {}}),
         },
     ];
+    if !staged {
+        v.push(ToolDef {
+            name: "ask_owner",
+            description: "Ask the owner a question and wait for the answer elsewhere. The question shows, word for word, in the \"Waiting on you\" list on his board, on his desktop and on the web board, so he can answer it away from this computer. Use it for every question that needs his decision, as well as asking in your own session. Returns the question's id: check for the answer later with get_answers.".into(),
+            schema: json!({"type": "object", "properties": {
+                "question": {"type": "string", "description": "The question in full. It is shown exactly as written, so make it stand on its own: say what you need decided and why."},
+                "from": {"type": "string", "description": "Who is asking: the project or session name, e.g. \"Prism Statistics build session\""},
+                "id": {"type": "string", "description": "The card it belongs to (id or exact title). Optional for a general question."},
+                "choices": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 short answers to offer as buttons. He can always write his own answer instead."}
+            }, "required": ["question", "from"]}),
+        });
+        v.push(ToolDef {
+            name: "get_answers",
+            description: "Check questions asked with ask_owner, and approvals asked for with request_approval. Give their ids, or \"from\" to see everything one asker has open or recently settled. A question's status is open, stale (open for over 48 hours) or answered; an approval's is open, approved, declined or expired.".into(),
+            schema: json!({"type": "object", "properties": {
+                "ids": {"type": "array", "items": {"type": "string"}, "description": "Question ids (q-...) and approval ids (a-...)"},
+                "from": {"type": "string", "description": "The asker name used when asking"}
+            }}),
+        });
+        v.push(ToolDef {
+            name: "request_approval",
+            description: "Ask the owner to approve one exact action before it happens outside the board, such as a post or a message. It waits on the card with Approve, Edit and Decline buttons, and expires after 7 days. The board only records his decision: check it with get_answers, and act only on an approval that is approved, using its finalText (he may have edited it). Never act on an action he declined or that expired.".into(),
+            schema: json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "The card it belongs to (id or exact title)"},
+                "from": {"type": "string", "description": "Who is asking: the session or agent name"},
+                "tool": {"type": "string", "description": "What would be done, in plain words, e.g. \"schedule a post\""},
+                "account": {"type": "string", "description": "Where it would happen, e.g. which account or address"},
+                "text": {"type": "string", "description": "The full text exactly as it would go out"},
+                "when": {"type": "string", "description": "When it would happen"}
+            }, "required": ["id", "from", "tool", "text"]}),
+        });
+    }
     if staged {
         v.push(ToolDef {
             name: "remove_item",
@@ -287,6 +320,40 @@ impl Ctx {
                 let text = s("text").ok_or("log_activity needs text.")?;
                 let (date, next, status) = (s("date"), s("next"), s("status"));
                 self.write(|_| Ok(Op::Log { id: id.clone(), text: text.clone(), date: date.clone(), next: next.clone(), status: status.clone() }))
+            }
+            "ask_owner" | "request_approval" | "get_answers" if self.staged.is_some() => Err("That tool isn't offered in the assistant panel.".into()),
+            "ask_owner" => {
+                let text = s("question").unwrap_or_default();
+                let from = s("from").unwrap_or_default();
+                let card = match s("id").filter(|x| !x.trim().is_empty()) {
+                    Some(k) => self.resolve(&k)?,
+                    None if self.scope.tracks.is_some() => return Err("This access key is limited to some tracks, so give the card the question belongs to.".into()),
+                    None => String::new(),
+                };
+                let choices = model::str_list(a.get("choices"));
+                let q = self.store.modify(|b| inbox::ask(b, &card, &from, &text, choices.clone()))?;
+                Ok(format!("Asked. Question id: {}. It shows in Waiting on you on the owner's board. Check for the answer with get_answers.", q.id))
+            }
+            "request_approval" => {
+                let card = self.resolve(&s("id").unwrap_or_default())?;
+                let action = Action { tool: s("tool").unwrap_or_default(), account: s("account").unwrap_or_default(), text: s("text").unwrap_or_default(), when: s("when").unwrap_or_default() };
+                let from = s("from").unwrap_or_default();
+                let ap = self.store.modify(|b| inbox::request(b, &card, &from, action.clone()))?;
+                Ok(format!("Waiting for approval. Approval id: {}. It expires {} unless he extends it. Check his decision with get_answers.", ap.id, ap.expires_at))
+            }
+            "get_answers" => {
+                let full = self.store.load()?;
+                let seen = self.board()?;
+                let visible = |card: &str| if card.is_empty() { self.scope.tracks.is_none() } else { seen.get(card).is_some() };
+                let ids = model::str_list(a.get("ids"));
+                let from = s("from").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty());
+                if ids.is_empty() && from.is_none() {
+                    return Err("Give the ids to check, or \"from\" (the asker name).".into());
+                }
+                let wanted = |id: &str, who: &str| ids.iter().any(|x| x == id) || from.as_ref().is_some_and(|f| who.trim().to_lowercase() == *f);
+                let qs: Vec<Value> = full.questions.iter().filter(|q| visible(&q.card_id) && wanted(&q.id, &q.from)).map(|q| inbox::question_json(q, &full)).collect();
+                let aps: Vec<Value> = full.approvals.iter().filter(|x| visible(&x.card_id) && wanted(&x.id, &x.from)).map(|x| inbox::approval_json(x, &full)).collect();
+                Ok(serde_json::to_string_pretty(&json!({"questions": qs, "approvals": aps})).unwrap())
             }
             "remove_item" if self.staged.is_some() => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;

@@ -50,6 +50,17 @@ App settings (not the board) are in `%APPDATA%\Production Board\settings.json`. 
 - Track chips filter the board; the search box matches title, kind, byline, status and next step.
 - Light and dark themes follow the Windows setting.
 
+### Waiting on you
+
+When a work session or an agent needs a decision, it posts the question to the board (the `ask_owner` tool), and anything it wants to do outside the board waits for a yes (`request_approval`). Both show in a **Waiting on you** strip across the top of the board, newest first, on the desktop and on the web board, so they can be answered from anywhere.
+
+- A question shows who asked, which card it belongs to, the question word for word, any offered choices as buttons, and a box for a written answer. A question still open after 48 hours is marked stale (the session may have ended) but can still be answered.
+- An approval shows exactly what would happen, where and when, with **Approve**, **Edit** and **Decline**. Editing changes the text and keeps it waiting; declining takes an optional note for the asker. An approval expires after 7 days unless extended.
+- The first answer or decision to reach the server counts, even if the other copy decided differently before it synced; every copy then shows the one that counted.
+- Each card shows how many items wait on it, and its dialog lists them with the last few settled ones.
+- On the web board, answering and approving need a sign-in from the last 12 hours; an older sign-in is asked for the password again first.
+- The board only records answers and decisions. It never carries out an approved action itself.
+
 ### The three lists
 
 | List | Rule |
@@ -93,6 +104,9 @@ Tools:
 | `add_item` | New item |
 | `log_activity` | Log work done, stamp the date, optionally set next step and status |
 | `list_tracks` | Tracks and stages |
+| `ask_owner` | Post a question to Waiting on you; returns its id |
+| `get_answers` | Check questions and approvals by id, or everything from one asker |
+| `request_approval` | Ask for a yes on one exact action outside the board; returns its id |
 
 Removing items is only offered inside the app's assistant panel, where the user confirms it.
 

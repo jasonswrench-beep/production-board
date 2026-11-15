@@ -4,6 +4,7 @@
 //! share it safely. The first write of each day also copies the previous
 //! file into the backups folder.
 
+use crate::inbox::{Approval, Question};
 use crate::model::Item;
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
@@ -13,9 +14,13 @@ use std::path::{Path, PathBuf};
 pub const BOARD_FILE: &str = "board.json";
 const BACKUPS_KEEP: usize = 30;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Board {
     pub projects: Vec<Item>,
+    /// Questions waiting on the owner, and answered ones (see inbox.rs).
+    pub questions: Vec<Question>,
+    /// Proposed actions waiting for the owner's yes, and decided ones.
+    pub approvals: Vec<Approval>,
 }
 
 impl Board {
@@ -56,6 +61,10 @@ impl Board {
             _ => return Err("The file isn't a board file.".into()),
         };
         let mut b = Board::default();
+        if let Value::Object(o) = v {
+            b.questions = crate::inbox::parse_list(o.get("questions"));
+            b.approvals = crate::inbox::parse_list(o.get("approvals"));
+        }
         for p in arr {
             if !p.is_object() {
                 continue;
@@ -71,9 +80,11 @@ impl Board {
     pub fn to_json(&self, stamp_key: &str) -> Value {
         let mut m = serde_json::Map::new();
         m.insert("format".into(), json!("production-board"));
-        m.insert("version".into(), json!(1));
+        m.insert("version".into(), json!(2));
         m.insert(stamp_key.into(), json!(crate::today()));
         m.insert("projects".into(), json!(self.projects));
+        m.insert("questions".into(), json!(self.questions));
+        m.insert("approvals".into(), json!(self.approvals));
         Value::Object(m)
     }
 }
@@ -139,10 +150,10 @@ impl Store {
     pub fn modify_if_changed<R>(&self, f: impl FnOnce(&mut Board) -> Result<R, String>) -> Result<R, String> {
         let _guard = self.lock()?;
         let mut board = self.load()?;
-        let before = board.projects.clone();
+        let before = board.clone();
         let existed = self.exists();
         let out = f(&mut board)?;
-        if board.projects != before || (!existed && !board.projects.is_empty()) {
+        if board != before || (!existed && !board.projects.is_empty()) {
             self.write_locked(&board)?;
         }
         Ok(out)

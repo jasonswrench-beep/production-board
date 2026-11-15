@@ -1,6 +1,7 @@
 //! The board commands behind the board's own screens, shared by the desktop
 //! window and the web page so both behave identically.
 
+use crate::inbox;
 use crate::model::{self, Item};
 use crate::ops::Op;
 use crate::store::Store;
@@ -10,7 +11,19 @@ use serde_json::{json, Value};
 pub fn board_payload(store: &Store) -> Result<Value, String> {
     let b = store.load()?;
     let summary = lists::summary(&b, today_date());
-    Ok(json!({ "projects": b.projects, "summary": summary, "exists": store.exists(), "today": today() }))
+    let questions: Vec<Value> = b.questions.iter().map(|q| inbox::question_json(q, &b)).collect();
+    let approvals: Vec<Value> = b.approvals.iter().map(|a| inbox::approval_json(a, &b)).collect();
+    Ok(json!({ "projects": b.projects, "summary": summary, "exists": store.exists(), "today": today(), "questions": questions, "approvals": approvals }))
+}
+
+/// The owner answers a question. `place` is "desktop" or "web".
+pub fn answer_question(store: &Store, id: &str, answer: &str, place: &str) -> Result<(), String> {
+    store.modify(|b| inbox::answer(b, id, answer, place))
+}
+
+/// The owner decides an approval: approve, decline, edit or extend.
+pub fn decide_approval(store: &Store, id: &str, decision: &str, text: &str, place: &str) -> Result<(), String> {
+    store.modify(|b| inbox::decide(b, id, decision, text, place))
 }
 
 /// Save an item from the edit dialog. The dialog sends the whole record.

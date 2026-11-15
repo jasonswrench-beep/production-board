@@ -41,6 +41,8 @@ use tiny_http::{Header, Method, Request, Response, Server};
 const LOGIN_PAGE: &str = include_str!("login.html");
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const SESSION_DAYS: u64 = 30;
+/// Answering and approving from a browser needs a sign-in this recent.
+const FRESH_HOURS: u64 = 12;
 const COOKIE: &str = "pb_session";
 
 struct App {
@@ -161,6 +163,16 @@ impl App {
     fn session_ok(&self, token: &str) -> bool {
         let a = self.auth.lock().unwrap();
         a.sessions.get(&hex(&sha256(token.as_bytes()))).is_some_and(|exp| *exp > now_secs())
+    }
+
+    /// Whether the browser signed in within the last few hours. Every session
+    /// lasts the same number of days, so its start follows from its expiry.
+    fn session_fresh(&self, token: &str) -> bool {
+        let a = self.auth.lock().unwrap();
+        a.sessions.get(&hex(&sha256(token.as_bytes()))).is_some_and(|exp| {
+            let started = exp.saturating_sub(SESSION_DAYS * 86400);
+            *exp > now_secs() && now_secs().saturating_sub(started) <= FRESH_HOURS * 3600
+        })
     }
 
     /// Who a bearer key belongs to: the main key, a limited key, or nobody.
@@ -308,7 +320,8 @@ struct Access {
 
 enum Who {
     Nobody,
-    Browser,
+    /// A signed-in browser, and whether it signed in recently.
+    Browser(bool),
     Key(Access),
 }
 
@@ -320,7 +333,7 @@ fn who(app: &App, req: &Req) -> Who {
         };
     }
     match req.cookie(COOKIE) {
-        Some(t) if app.session_ok(&t) => Who::Browser,
+        Some(t) if app.session_ok(&t) => Who::Browser(app.session_fresh(&t)),
         _ => Who::Nobody,
     }
 }
@@ -360,7 +373,7 @@ fn route(app: &App, req: &Req) -> Reply {
         if matches!(caller, Who::Nobody) {
             return Reply::error(401, "Sign in first.");
         }
-        if matches!(caller, Who::Browser) && req.method == Method::Post && !same_origin(req) {
+        if matches!(caller, Who::Browser(_)) && req.method == Method::Post && !same_origin(req) {
             return Reply::error(403, "That request didn't come from the board's own page.");
         }
         if let Who::Key(a) = &caller {
@@ -374,7 +387,7 @@ fn route(app: &App, req: &Req) -> Reply {
         return Reply::error(405, "Not allowed.");
     }
     if p == "/" || p == "/index.html" {
-        if !matches!(caller, Who::Browser) {
+        if !matches!(caller, Who::Browser(_)) {
             return Reply::redirect("/login");
         }
         return static_file(app, "index.html");
@@ -444,8 +457,10 @@ fn api(app: &App, req: &Req, rest: &str, caller: &Who) -> Reply {
             (Method::Post, "changes") => {
                 let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
                 let since = v.get("since").and_then(Value::as_u64).unwrap_or(0);
-                let (seq, changes) = app.hub.lock().unwrap().changes_since(since, &scope)?;
-                Ok(json!({"seq": seq, "changes": changes}))
+                let mut hub = app.hub.lock().unwrap();
+                let (seq, changes) = hub.changes_since(since, &scope)?;
+                let (questions, approvals) = hub.records_since(since, &scope)?;
+                Ok(json!({"seq": seq, "changes": changes, "questions": questions, "approvals": approvals}))
             }
             (Method::Post, "keys/list") if by_key => Ok(json!({"keys": app.keys.lock().unwrap().list.iter().map(|k| k.public()).collect::<Vec<_>>()})),
             (Method::Post, "keys/create") if by_key => {
@@ -470,13 +485,17 @@ fn api(app: &App, req: &Req, rest: &str, caller: &Who) -> Reply {
                 app.set_password(v.get("password").and_then(Value::as_str).unwrap_or(""))?;
                 Ok(json!({"ok": true}))
             }
-            (Method::Post, cmd) if cmd.starts_with("call/") => call(app, &cmd[5..], &serde_json::from_slice(&req.body).unwrap_or(json!({}))),
+            (Method::Post, cmd) if cmd.starts_with("call/") => {
+                let fresh = matches!(caller, Who::Browser(true) | Who::Key(_));
+                call(app, &cmd[5..], &serde_json::from_slice(&req.body).unwrap_or(json!({})), fresh)
+            }
             _ => Err("not-found".into()),
         }
     })();
     match result {
         Ok(v) => Reply::json(200, v),
         Err(e) if e == "not-found" => Reply::error(404, "Not found."),
+        Err(e) if e == "reauth" => Reply::json(401, json!({"error": "For safety, enter the web password again before answering or approving.", "reauth": true})),
         Err(e) if e == "use-export" => match commands::export_json(&app.store) {
             Ok(text) => Reply { status: 200, body: text.into_bytes(), ctype: "application/json; charset=utf-8", headers: vec![("Content-Disposition".into(), format!("attachment; filename=\"production-board-export-{}.json\"", board_core::today()))] },
             Err(e) => Reply::error(500, &e),
@@ -486,7 +505,7 @@ fn api(app: &App, req: &Req, rest: &str, caller: &Who) -> Reply {
 }
 
 /// The web page's board commands. Each change is numbered for sync at once.
-fn call(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
+fn call(app: &App, cmd: &str, a: &Value, fresh: bool) -> Result<Value, String> {
     let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let mut hub = app.hub.lock().unwrap();
     let out = match cmd {
@@ -506,6 +525,15 @@ fn call(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
         }
         "delete_item" => {
             commands::delete_item(&app.store, &s("id"))?;
+            Value::Null
+        }
+        "answer_question" | "decide_approval" if !fresh => return Err("reauth".into()),
+        "answer_question" => {
+            commands::answer_question(&app.store, &s("id"), &s("answer"), "web")?;
+            Value::Null
+        }
+        "decide_approval" => {
+            commands::decide_approval(&app.store, &s("id"), &s("decision"), &s("text"), "web")?;
             Value::Null
         }
         _ => return Err(format!("The web board doesn't offer \"{cmd}\".")),

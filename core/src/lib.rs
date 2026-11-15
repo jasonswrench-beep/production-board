@@ -3,6 +3,7 @@
 //! offered to agent sessions, the stdio MCP server and two-way sync.
 
 pub mod commands;
+pub mod inbox;
 pub mod lists;
 pub mod mcp;
 pub mod model;
