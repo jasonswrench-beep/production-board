@@ -4,11 +4,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { Runner } from "../src/main.js";
 import { Scheduler } from "../src/scheduler.js";
 
 const NOW = new Date("2026-11-22T14:00:00Z"); // Sun Nov 22, 9:00 AM Eastern
+// The runner checks the real clock again just before it sends, so the clock is
+// pinned too; otherwise these tests fail once their dates have passed.
+mock.timers.enable({ apis: ["Date"], now: NOW });
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
 interface Call { url: string; method: string; body: unknown }

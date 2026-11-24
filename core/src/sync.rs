@@ -29,11 +29,13 @@ use crate::inbox::{self, Approval, Question};
 use crate::media::{self, MediaItem};
 use crate::model::{Item, LogEntry, LOG_KEEP};
 use crate::store::{Board, Store};
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 // ---------- wire format ----------
 
@@ -466,6 +468,58 @@ pub struct ClientState {
     pub records: BTreeMap<String, Value>,
 }
 
+/// No sync for this long counts as not syncing.
+pub const STALE_MINUTES: i64 = 15;
+/// How long the computer must have been awake, with the app open, before a
+/// late sync counts: a fresh start or a wake-up gets time to catch up.
+pub const SETTLE_SECS: u64 = 180;
+
+/// How long the app has been running without the computer sleeping, worked
+/// out from regular ticks: a long gap between two means it slept.
+#[derive(Clone, Debug)]
+pub struct Awake {
+    since: SystemTime,
+    last: SystemTime,
+}
+
+impl Awake {
+    pub fn new(now: SystemTime) -> Awake {
+        Awake { since: now, last: now }
+    }
+    pub fn tick(&mut self, now: SystemTime) {
+        let gap = now.duration_since(self.last).unwrap_or(Duration::MAX);
+        if gap > Duration::from_secs(120) {
+            self.since = now;
+        }
+        self.last = now;
+    }
+    pub fn secs(&self, now: SystemTime) -> u64 {
+        now.duration_since(self.since).map(|d| d.as_secs()).unwrap_or(0)
+    }
+}
+
+/// What the owner should be told about sync on this computer: "off" (it's
+/// off, though it has synced before or the board has helpers, and the owner
+/// didn't choose that), "key" (the access key is missing), "stale" (nothing
+/// has synced for a while), or "" when all is well.
+pub fn trouble(store: &Store, server: &str, has_key: bool, kept_off: bool, now: DateTime<Local>, awake_secs: u64) -> &'static str {
+    if server.trim().is_empty() {
+        let synced_before = ClientState::recorded(store).is_some_and(|s| !s.last_sync.is_empty());
+        let has_helpers = store.load().is_ok_and(|b| !b.agents.is_empty());
+        return if !kept_off && (synced_before || has_helpers) { "off" } else { "" };
+    }
+    if !has_key {
+        return "key";
+    }
+    let last = DateTime::parse_from_rfc3339(&ClientState::load(store, server).last_sync);
+    let fresh = last.is_ok_and(|t| now.signed_duration_since(t) < chrono::Duration::minutes(STALE_MINUTES));
+    if !fresh && awake_secs >= SETTLE_SECS {
+        "stale"
+    } else {
+        ""
+    }
+}
+
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -480,9 +534,14 @@ impl ClientState {
         store.dir.join(".sync-state.json")
     }
 
+    /// The saved state, whichever server it belongs to.
+    pub fn recorded(store: &Store) -> Option<ClientState> {
+        fs::read_to_string(Self::path(store)).ok().and_then(|t| serde_json::from_str(&t).ok())
+    }
+
     /// The saved state for this server. Pointing at a different server starts over.
     pub fn load(store: &Store, server: &str) -> ClientState {
-        let st: ClientState = fs::read_to_string(Self::path(store)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let st = Self::recorded(store).unwrap_or_default();
         if st.server == server {
             st
         } else {
@@ -728,7 +787,6 @@ pub mod http {
     //! The sync client over HTTPS.
 
     use super::*;
-    use std::time::Duration;
 
     fn agent() -> ureq::Agent {
         ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(40)).build()

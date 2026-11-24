@@ -22,11 +22,13 @@ pub struct Settings {
     pub effort: String,
     /// Address of the board server to sync with. Empty means sync is off.
     pub sync_server: String,
+    /// The owner turned sync off, or chose to leave it off, so don't warn.
+    pub sync_kept_off: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: "off".into(), agent_path: String::new(), model: DEFAULT_MODEL.into(), effort: "medium".into(), sync_server: String::new() }
+        Settings { mode: "off".into(), agent_path: String::new(), model: DEFAULT_MODEL.into(), effort: "medium".into(), sync_server: String::new(), sync_kept_off: false }
     }
 }
 

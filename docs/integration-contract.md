@@ -1,6 +1,6 @@
 # Integration contract: Production Board
 
-This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.10.0. Where this document and the code disagree, the code wins, so fix this document.
+This describes what another system, such as a personal knowledge base, can rely on when it connects to the board. It is written from the code as of version 1.10.1. Where this document and the code disagree, the code wins, so fix this document.
 
 ## 1. What the board is responsible for
 

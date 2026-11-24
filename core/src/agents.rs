@@ -441,6 +441,11 @@ pub fn ask_run(b: &mut Board, id: &str, place: &str) -> Result<String, String> {
     Ok(rid)
 }
 
+/// Take back a run that hasn't started.
+pub fn withdraw_run(b: &mut Board, rid: &str) {
+    b.runs.retain(|r| r.id != rid || r.status != "queued");
+}
+
 pub const HELPERS_CARD: &str = "board-helpers";
 
 /// Set up the first agent: a weekly summary of the board, written to the log

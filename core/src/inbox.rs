@@ -278,6 +278,11 @@ pub fn request(b: &mut Board, card_id: &str, from: &str, action: Action) -> Resu
 
 // ---------- the owner's side ----------
 
+/// Whether this answer would start an agent run.
+pub fn starts_run(b: &Board, id: &str, text: &str) -> bool {
+    b.questions.iter().any(|q| q.id == id && !q.run_agent.is_empty()) && clip(text, MAX_TEXT) == RUN_NOW
+}
+
 pub fn answer(b: &mut Board, id: &str, text: &str, place: &str) -> Result<(), String> {
     let q = b.questions.iter_mut().find(|q| q.id == id).ok_or("That question is no longer on the board.")?;
     if !q.is_open() {

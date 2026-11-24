@@ -210,6 +210,10 @@ pre.snippet { font-family: var(--mono); font-size: 12px; background: var(--bg); 
 .syncpill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .syncpill[data-tone="good"] .dot { background: var(--good); }
 .syncpill[data-tone="warn"] { color: var(--warn); } .syncpill[data-tone="warn"] .dot { background: var(--warn); }
+.syncwarn { border: 1px solid var(--crit); border-left-width: 4px; border-radius: 6px; padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.syncwarn > div:first-child { flex: 1 1 420px; }
+.syncwarn h2 { margin: 0 0 4px; font-size: 16px; color: var(--crit); }
+.syncwarn p { margin: 0; max-width: 78ch; }
 .syncpill[data-tone="crit"] { color: var(--crit); } .syncpill[data-tone="crit"] .dot { background: var(--crit); }
 .conflicts { display: flex; flex-direction: column; gap: 16px; max-height: 60vh; overflow-y: auto; }
 .conflict { border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }

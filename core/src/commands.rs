@@ -62,6 +62,34 @@ pub fn agent_command(store: &Store, cmd: &str, a: &Value, place: &str) -> Result
     Ok(out)
 }
 
+const NOT_STARTED: &str = "Not started: helpers run on the server, and this computer can't sync with it right now.";
+
+/// Run now on a computer that syncs. It syncs first, and if that fails nothing
+/// is queued, so a request can't wait unseen and start a run days later. If
+/// the request itself can't be sent afterwards, it's taken back.
+pub fn run_agent_synced(store: &Store, id: &str, sync: &mut dyn FnMut() -> Result<(), String>) -> Result<Value, String> {
+    sync().map_err(|e| format!("{NOT_STARTED} {e}"))?;
+    let rid = agent_command(store, "run_agent", &json!({ "id": id }), "desktop")?;
+    if let Err(e) = sync() {
+        let gone = rid.as_str().unwrap_or("").to_string();
+        store.modify(|b| {
+            agents::withdraw_run(b, &gone);
+            Ok(())
+        })?;
+        return Err(format!("{NOT_STARTED} {e}"));
+    }
+    Ok(rid)
+}
+
+/// Answer a question on a computer that syncs. An answer that would start a
+/// run needs a working sync first, as Run now does; any other is just saved.
+pub fn answer_synced(store: &Store, id: &str, text: &str, sync: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+    if inbox::starts_run(&store.load()?, id, text) {
+        sync().map_err(|e| format!("{NOT_STARTED} {e}"))?;
+    }
+    answer_question(store, id, text, "desktop")
+}
+
 pub const AGENT_COMMANDS: &[&str] = &["save_agent", "remove_agent", "add_agent_note", "forget_agent_note", "set_agent_cap", "run_agent", "add_summary_helper", "add_cold_check_helper", "update_media", "remove_media", "set_approval_images"];
 
 /// The owner answers a question. `place` is "desktop" or "web".

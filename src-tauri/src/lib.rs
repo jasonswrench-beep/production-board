@@ -69,8 +69,13 @@ fn delete_item(state: State<AppState>, id: String) -> Result<(), String> {
 
 /// The owner answers a question from the Waiting on you list or a card.
 #[tauri::command]
-fn answer_question(state: State<AppState>, id: String, answer: String) -> Result<(), String> {
-    commands::answer_question(&state.store, &id, &answer, "desktop")
+async fn answer_question(app: AppHandle, id: String, answer: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<AppState>().store.clone();
+        commands::answer_synced(&store, &id, &answer, &mut || app.state::<Syncer>().run_now().map(|_| ()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The owner approves, declines, edits or extends a proposed action.
@@ -316,13 +321,23 @@ fn undo_changes(state: State<AppState>, token: u64) -> Result<(), String> {
 
 /// The Agents screen's edits: set up, change, remove, notes, cap, run now.
 #[tauri::command]
-fn agent_command(app: AppHandle, state: State<AppState>, cmd: String, args: Value) -> Result<Value, String> {
+async fn agent_command(app: AppHandle, cmd: String, args: Value) -> Result<Value, String> {
     if !commands::AGENT_COMMANDS.contains(&cmd.as_str()) {
         return Err(format!("Unknown agent command \"{cmd}\"."));
     }
-    let out = commands::agent_command(&state.store, &cmd, &args, "desktop")?;
-    app.state::<Syncer>().trigger();
-    Ok(out)
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<AppState>().store.clone();
+        let syncer = app.state::<Syncer>();
+        if cmd == "run_agent" {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or("");
+            return commands::run_agent_synced(&store, id, &mut || syncer.run_now().map(|_| ()));
+        }
+        let out = commands::agent_command(&store, &cmd, &args, "desktop")?;
+        syncer.trigger();
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Send a key to the server, which hands it to the runner once: the model
@@ -441,8 +456,17 @@ async fn runner_status() -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn sync_status(state: State<AppState>) -> Value {
-    syncer::status(&state.store)
+fn sync_status(sync: State<Syncer>) -> Value {
+    sync.status()
+}
+
+/// The owner is fine with sync being off here: stop warning about it.
+#[tauri::command]
+fn sync_keep_off(sync: State<Syncer>) -> Result<Value, String> {
+    let mut s = settings::load();
+    s.sync_kept_off = true;
+    settings::save(&s)?;
+    Ok(sync.status())
 }
 
 #[tauri::command]
@@ -474,6 +498,7 @@ fn configure_sync(server: &str, key: &str) -> Result<Value, String> {
     settings::set_sync_key(key)?;
     let mut s = settings::load();
     s.sync_server = server;
+    s.sync_kept_off = false;
     settings::save(&s)?;
     Ok(ping)
 }
@@ -482,6 +507,7 @@ fn configure_sync(server: &str, key: &str) -> Result<Value, String> {
 fn sync_disable(app: AppHandle) -> Result<(), String> {
     let mut s = settings::load();
     s.sync_server.clear();
+    s.sync_kept_off = true;
     settings::save(&s)?;
     settings::clear_sync_key()?;
     let _ = app.emit("sync-status", json!({"configured": false}));
@@ -553,6 +579,9 @@ fn watch(app: AppHandle, store: Store) {
         let mut last = store.modified_time();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(900));
+            if let Some(s) = app.try_state::<Syncer>() {
+                s.tick();
+            }
             let now = store.modified_time();
             if now != last {
                 last = now;
@@ -586,7 +615,7 @@ pub fn run() {
             app_info, load_board, save_item, move_item, delete_item, answer_question, decide_approval, start_empty, find_seed, import_file, export_board, reveal_data,
             get_settings, set_settings, set_api_key, clear_api_key, pick_agent, test_agent, agent_status, agent_sign_in, connect_agent,
             assistant_send, assistant_stop, assistant_reset, apply_changes, undo_changes,
-            sync_status, sync_now, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys,
+            sync_status, sync_now, sync_keep_off, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys,
             agent_command, agents_set_key, agents_clear_key, runner_status, media_upload, media_data
         ])
         .run(tauri::generate_context!())

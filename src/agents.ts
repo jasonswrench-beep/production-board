@@ -70,6 +70,7 @@ function modelLabel(id: string): string {
 function msg(id: string, text: string, bad = false) {
   const m = $(id);
   m.textContent = text; m.hidden = !text; m.classList.toggle("ok", !bad);
+  if (bad && text) m.scrollIntoView({ block: "nearest" });
 }
 
 /** What act() returns when the command failed (its message is already shown). */
@@ -197,7 +198,12 @@ function agentCard(a: Agent): HTMLElement {
   const busy = data!.runs.some((r) => r.agentId === a.id && (r.status === "queued" || r.status === "running"));
   const run = el("button", "btn small", busy ? "Run waiting or under way" : "Run now");
   run.type = "button"; run.disabled = busy;
-  run.addEventListener("click", async () => { run.disabled = true; msg("g-msg", ""); if (await act("run_agent", { id: a.id }) !== FAIL) msg("g-msg", `${a.name} will start within a minute.`); });
+  run.addEventListener("click", async () => {
+    run.disabled = true;
+    msg("g-msg", isWeb ? "" : "Checking that this computer can reach the server…");
+    if (await act("run_agent", { id: a.id }) !== FAIL) msg("g-msg", `${a.name} will start within a minute.`);
+    else run.disabled = false;
+  });
   acts.appendChild(run);
   if (!isWeb) {
     const ed = el("button", "btn small quiet", "Edit"); ed.type = "button";

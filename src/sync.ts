@@ -2,6 +2,8 @@ import { call, $, el, errText, onEvent, type Info, type Item } from "./shared";
 
 export interface SyncStatus {
   configured: boolean; hasKey?: boolean; server?: string; lastSync?: string; lastError?: string;
+  /** Why this computer isn't syncing: off, key, stale, or nothing. */
+  trouble?: "" | "off" | "key" | "stale";
   conflicts?: { id: string; local: Item | null; server: Item | null }[];
 }
 
@@ -27,12 +29,31 @@ function when(iso?: string) {
   return today ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
+/** A day and time in full, for a sync that is long past. */
+function whenFull(iso?: string) {
+  const d = new Date(iso ?? "");
+  if (isNaN(d.getTime())) return "";
+  return d.toLocaleDateString([], { month: "long", day: "numeric" }) + " at " + d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** The warning shown above the board while this computer isn't syncing. */
+export function warning(s: SyncStatus): { title: string; text: string } | null {
+  if (!s.trouble) return null;
+  const at = whenFull(s.lastSync);
+  const since = at ? `The last sync was ${at}. ` : "It has never synced. ";
+  const cost = "Changes made here aren't reaching the server, and nothing new from the web board or the helpers arrives here. Run now is held until it syncs again.";
+  if (s.trouble === "off") return { title: "Sync is off on this computer", text: since + cost };
+  if (s.trouble === "key") return { title: "Sync has lost its access key", text: since + "Paste the key again in Settings. " + cost };
+  return { title: "This computer isn't syncing", text: since + (s.lastError ? s.lastError + " " : "") + cost };
+}
+
 export function describe(s: SyncStatus): { text: string; tone: "" | "warn" | "crit" | "good"; detail: string } {
-  if (!s.configured) return { text: "", tone: "", detail: "" };
+  if (!s.configured) return s.trouble === "off" ? { text: "Sync is off", tone: "crit", detail: "This computer isn't syncing with the server." } : { text: "", tone: "", detail: "" };
   const n = s.conflicts?.length ?? 0;
   if (running) return { text: "Syncing…", tone: "", detail: "" };
   if (n) return { text: n === 1 ? "1 card to settle" : n + " cards to settle", tone: "warn", detail: "Changed on this computer and somewhere else. Choose which version to keep." };
   if (!s.hasKey) return { text: "Sync needs its key", tone: "crit", detail: "The access key is missing from this computer's credential store. Paste it again in Settings." };
+  if (s.trouble === "stale") return { text: "Not syncing", tone: "crit", detail: s.lastError || "Nothing has synced for a while." };
   if (s.lastError) return { text: /reach/.test(s.lastError) ? "Offline" : "Sync problem", tone: "warn", detail: s.lastError };
   return { text: s.lastSync ? "Synced " + when(s.lastSync) : "Not synced yet", tone: "good", detail: s.server ? "Synced with " + s.server : "" };
 }
@@ -40,10 +61,21 @@ export function describe(s: SyncStatus): { text: string; tone: "" | "warn" | "cr
 function render() {
   const pill = $("sync-pill");
   const d = describe(last);
-  pill.hidden = !last.configured;
+  pill.hidden = !last.configured && !last.trouble;
   $("sync-text").textContent = d.text;
   pill.dataset.tone = d.tone;
   pill.title = d.detail;
+  const w = warning(last);
+  const box = $("sync-warn");
+  if (w) {
+    // Only touch the text when it changes, so a screen reader isn't told again every minute.
+    if ($("sw-h").textContent !== w.title) $("sw-h").textContent = w.title;
+    if ($("sw-p").textContent !== w.text) $("sw-p").textContent = w.text;
+    $("sw-settings").hidden = last.trouble === "stale";
+    $("sw-now").hidden = last.trouble !== "stale";
+    $("sw-keep").hidden = last.trouble !== "off";
+  }
+  box.hidden = !w;
   listeners.forEach((cb) => cb(last));
 }
 
@@ -135,10 +167,19 @@ export function setupSync(i: Info, refresh: () => Promise<void>) {
   info = i;
   refreshBoard = refresh;
   void onEvent<SyncStatus>("sync-status", (s) => setStatus(s));
-  void call<SyncStatus>("sync_status").then(setStatus).catch(() => {});
+  const check = () => void call<SyncStatus>("sync_status").then(setStatus).catch(() => {});
+  check();
+  // The sync itself reports after each attempt; this catches it going quiet.
+  window.setInterval(check, 60_000);
+  window.addEventListener("focus", check);
+  $("sw-settings").addEventListener("click", () => $("open-settings").click());
+  $("sw-now").addEventListener("click", async () => { try { await syncNow(); } catch { /* shown in the warning */ } });
+  $("sw-keep").addEventListener("click", async () => {
+    try { setStatus(await call<SyncStatus>("sync_keep_off")); } catch (e) { $("sw-p").textContent = errText(e); }
+  });
   $("sync-pill").addEventListener("click", async () => {
     if (last.conflicts?.length) { renderConflicts(); $<HTMLDialogElement>("cdlg").showModal(); return; }
-    if (!last.hasKey) { $("open-settings").click(); return; }
+    if (!last.configured || !last.hasKey) { $("open-settings").click(); return; }
     try { await syncNow(); } catch { /* shown on the pill */ }
   });
 }

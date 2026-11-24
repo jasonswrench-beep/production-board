@@ -47,6 +47,15 @@
     <p class="msg" id="w-msg" hidden></p>
   </section>
 
+  <section class="syncwarn" id="sync-warn" role="alert" aria-labelledby="sw-h" hidden>
+    <div><h2 id="sw-h"></h2><p id="sw-p"></p></div>
+    <div class="inline">
+      <button class="btn small primary" type="button" id="sw-settings">Open sync settings</button>
+      <button class="btn small primary" type="button" id="sw-now">Sync now</button>
+      <button class="btn small quiet" type="button" id="sw-keep">Keep sync off</button>
+    </div>
+  </section>
+
   <div class="note" id="note" hidden>
     <p>Stages and next steps were filled in from past work sessions, so some will be behind. Drag a card to another column to change its stage, or into another section to move it there. Open a card to correct anything else. Any agent session connected to the board can update it at the end of a work session.</p>
     <button type="button" id="note-x">Got it</button>
