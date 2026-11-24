@@ -96,6 +96,10 @@ What keeps an agent in its lane, in code rather than in its instructions:
 
 Every run is recorded: when, why (scheduled or asked from the desktop or web), what it cost, which tools it used, and its closing message. The last 200 runs are kept. Agents are set up and edited on the desktop; the web board shows them and has **Run now**. To try one out, choose **Set up the weekly summary helper**. It reads the whole board every Monday at 7:00 AM and writes a short summary to the log of a **Board helpers** card, the only card it can change.
 
+**Missed runs.** If an agent's scheduled time passes while the runner is offline or can't reach the board, the runner still starts it up to 6 hours late. After that, it records the run as **Missed** and says so in Waiting on you, once per agent, with **Run it now** and **Skip it**. Answering **Run it now**, on the desktop or the web, starts one run. The runner looks back 7 days, and never before the agent was last edited, since its schedule may have been different then.
+
+**Cold card check.** **Agents → Set up the cold card check** adds a helper that runs Mondays at 7:30 AM. For each card on the Gone cold list, at most 5 a week, it asks in Waiting on you whether to keep it going, park it for 90 days, or drop it. At its next run, a "Keep going" answer becomes a line in the card's log, which takes the card off the list. A parked or dropped card isn't asked about again for 90 days. The helper can only read the board, ask, and add log lines: it never removes, moves or rewrites a card, so a card you drop is one you remove yourself.
+
 ### The three lists
 
 | List | Rule |
@@ -251,7 +255,7 @@ The agent runner (`runner/`) is a TypeScript program for Node.js 22:
 ```
 cd runner
 npm install
-npm test              # schedules, spending caps, Eastern time
+npm test              # schedules, missed runs, spending caps, Eastern time
 npm run build         # dist/, which the container copies in
 ```
 

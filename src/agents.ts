@@ -36,7 +36,9 @@ const TOOL_LABELS: Record<string, string> = {
   get_answers: "Read answers to its questions", list_media: "Look through the image library", log_activity: "Log activity on a card", update_item: "Change a card's fields",
   move_item: "Move a card", add_item: "Add a card", ask_owner: "Ask you a question", request_approval: "Ask your approval for an outside action",
 };
-const STATUS: Record<string, string> = { queued: "Waiting to start", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped" };
+const STATUS: Record<string, string> = { queued: "Waiting to start", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped", missed: "Missed" };
+/** The name the board gives the cold card check helper (agents.rs). */
+const COLD_CHECK = "Cold card check";
 
 let data: AgentsPayload | null = null;
 let status: Status | null = null;
@@ -145,6 +147,7 @@ function render() {
   list.textContent = "";
   $("g-setup").hidden = isWeb || data.agents.length > 0;
   $("g-new").hidden = isWeb || data.agents.length === 0;
+  $("g-cold").hidden = isWeb || data.agents.some((a) => a.name === COLD_CHECK);
   if (!data.agents.length) {
     list.appendChild(el("p", "none", isWeb ? "No agents yet. Set them up in the desktop app." : "No agents yet."));
   }
@@ -403,6 +406,9 @@ export function setupAgents(h: typeof hooks) {
   });
   $("g-setup").addEventListener("click", async () => {
     if (await act("add_summary_helper", {}) !== FAIL) msg("g-msg", "Added the weekly summary helper and its Board helpers card. It runs Mondays at 7:00 AM; use Run now to try it.");
+  });
+  $("g-cold").addEventListener("click", async () => {
+    if (await act("add_cold_check_helper", {}) !== FAIL) msg("g-msg", "Added the cold card check. Mondays at 7:30 AM it asks you, in Waiting on you, whether to keep, park or drop each card that has gone cold. It never removes a card; use Run now to try it.");
   });
   $("g-new").addEventListener("click", () => { editing = "new"; render(); });
   $("g-key-send").addEventListener("click", async () => {

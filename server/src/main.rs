@@ -765,9 +765,15 @@ fn runner_api(app: &App, req: &Req, rest: &str) -> Reply {
                     return Err("The notice has no text.".into());
                 }
                 let card = s("cardId");
+                let agent = s("runAgent");
                 let q = app.store.modify(|b| {
                     let card = if b.get(&card).is_some() { card.clone() } else { String::new() };
-                    inbox::ask(b, &card, "Agent runner", &text, vec![])
+                    if agent.is_empty() {
+                        inbox::ask(b, &card, "Agent runner", &text, vec![])
+                    } else {
+                        // A missed run: the owner can answer "Run it now".
+                        inbox::ask_to_run(b, &card, "Agent runner", &text, &agent)
+                    }
                 })?;
                 hub.reconcile()?;
                 Ok(json!({"id": q.id}))

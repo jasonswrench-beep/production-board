@@ -290,7 +290,13 @@ fn agent_runner_reads_agents_records_runs_and_gets_its_keys() {
     post(&format!("{url}/api/runner/run"), RUNNER, json!({"run": {"id": rid, "status": "done", "startedAt": at, "endedAt": at, "where": "cloud", "estCost": 0.04, "outcome": "Wrote the summary."}})).unwrap();
     post(&format!("{url}/api/runner/notes"), RUNNER, json!({"agentId": aid, "notes": ["Prism moved to Working build."]})).unwrap();
     post(&format!("{url}/api/runner/notice"), RUNNER, json!({"text": "The monthly cap is reached.", "cardId": "board-helpers"})).unwrap();
+    // A missed run: the notice offers Run it now, tied to the agent.
+    assert_eq!(p5["missedLookbackDays"], 7);
+    post(&format!("{url}/api/runner/notice"), RUNNER, json!({"text": "Weekly summary didn't run. Run it now?", "cardId": "board-helpers", "runAgent": aid})).unwrap();
+    assert!(post(&format!("{url}/api/runner/notice"), RUNNER, json!({"text": "x", "runAgent": "agent-nobody"})).is_err());
     http::sync(&pc, &url, KEY).unwrap();
+    let missed = pc.load().unwrap().questions.into_iter().find(|q| q.text.starts_with("Weekly summary didn't run")).unwrap();
+    assert_eq!((missed.run_agent.as_str(), missed.choices.len()), (aid.as_str(), 2));
     let b = pc.load().unwrap();
     let r = b.runs.iter().find(|r| r.id == rid).unwrap();
     assert_eq!((r.status.as_str(), r.est_cost), ("done", 0.04));

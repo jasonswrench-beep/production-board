@@ -40,6 +40,7 @@ pub fn agent_command(store: &Store, cmd: &str, a: &Value, place: &str) -> Result
             }
             "run_agent" => json!(agents::ask_run(b, &s("id"), place)?),
             "add_summary_helper" => json!(agents::add_summary_helper(b)?),
+            "add_cold_check_helper" => json!(agents::add_cold_check_helper(b)?),
             "update_media" => {
                 media::update(b, &s("id"), &s("name"), &crate::model::str_list(a.get("tags")))?;
                 Value::Null
@@ -61,7 +62,7 @@ pub fn agent_command(store: &Store, cmd: &str, a: &Value, place: &str) -> Result
     Ok(out)
 }
 
-pub const AGENT_COMMANDS: &[&str] = &["save_agent", "remove_agent", "add_agent_note", "forget_agent_note", "set_agent_cap", "run_agent", "add_summary_helper", "update_media", "remove_media", "set_approval_images"];
+pub const AGENT_COMMANDS: &[&str] = &["save_agent", "remove_agent", "add_agent_note", "forget_agent_note", "set_agent_cap", "run_agent", "add_summary_helper", "add_cold_check_helper", "update_media", "remove_media", "set_approval_images"];
 
 /// The owner answers a question. `place` is "desktop" or "web".
 pub fn answer_question(store: &Store, id: &str, answer: &str, place: &str) -> Result<(), String> {

@@ -1,6 +1,6 @@
 {
   "name": "production-board-runner",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "private": true,
   "type": "module",
   "description": "Runs the board's helper agents on a schedule, inside its own container.",

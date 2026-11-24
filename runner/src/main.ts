@@ -18,10 +18,10 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runAgent } from "./agent.js";
-import { type Agent, budgetFor, dueSlot, type Run, stamp } from "./plan.js";
+import { type Agent, budgetFor, dueSlot, missedNotice, missedSlots, type Run, stamp } from "./plan.js";
 import { type SchedAccount, Scheduler } from "./scheduler.js";
 
-const VERSION = "1.9.0";
+const VERSION = "1.10.0";
 const POLL_MS = 30_000;
 
 interface Secrets {
@@ -51,6 +51,8 @@ interface View {
   apiKey?: { stamp: string; set?: string; clear?: boolean };
   schedulerKey?: { stamp: string; set?: string; clear?: boolean };
   sends?: Send[];
+  /** Set by a board that sends enough past runs to look for missed ones. */
+  missedLookbackDays?: number;
 }
 
 export interface Config { boardUrl: string; runnerKey: string; dataDir: string; apiBaseUrl?: string; once?: boolean; schedulerUrl?: string; fetchImpl?: typeof fetch }
@@ -169,6 +171,7 @@ export class Runner {
       }
     }
     if (this.busy) return;
+    await this.reportMissed(v, now);
     await this.sendApproved(v, now);
 
     const queued = v.runs.filter((r) => r.status === "queued").sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
@@ -194,6 +197,33 @@ export class Runner {
         await this.start(job.run, job.agent, v, now);
       } finally {
         this.busy = false;
+      }
+    }
+  }
+
+  /**
+   * Scheduled runs whose time passed while the runner was offline (or the
+   * board unreachable) are recorded as missed, and the owner is told once
+   * per agent, with a choice to run it now.
+   */
+  async reportMissed(v: View, now: Date) {
+    const days = Math.min(v.missedLookbackDays ?? 0, 7);
+    if (days <= 0) return;
+    for (const a of v.agents) {
+      const slots = missedSlots(a, v.runs, now, days);
+      if (!slots.length) continue;
+      log(`${a.name}: missed ${slots.join(", ")}`);
+      // The notice first: if recording fails, the next round asks the same
+      // question again, and the board keeps only one copy of it.
+      await this.post("notice", { text: missedNotice(a, slots), cardId: a.writeCards[0] ?? "", runAgent: a.id });
+      for (const [i, slot] of slots.entries()) {
+        const run: Run = {
+          id: `run-${now.getTime().toString(36)}-${a.id.slice(-4)}-m${i}`, agentId: a.id, agentName: a.name, trigger: "schedule", slot,
+          requestedAt: stamp(now), startedAt: "", endedAt: stamp(now), where: "cloud", status: "missed", estCost: 0,
+          outcome: "Didn't run: the agent runner was offline or couldn't reach the board at its scheduled time.",
+        };
+        await this.record(run);
+        v.runs.push(run);
       }
     }
   }

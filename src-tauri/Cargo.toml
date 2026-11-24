@@ -1,6 +1,6 @@
 [package]
 name = "production-board"
-version = "1.9.0"
+version = "1.10.0"
 description = "One board for everything in flight"
 authors = ["Jason S. Wrench"]
 edition = "2021"

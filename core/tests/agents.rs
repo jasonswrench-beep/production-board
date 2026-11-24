@@ -218,3 +218,97 @@ fn a_social_agent_drafts_only_on_its_track_and_for_its_own_accounts() {
     w.sync(&pc);
     assert_eq!(w.server().load().unwrap().get(&card).unwrap().status, "Approved; waiting to be carried out.");
 }
+
+#[test]
+fn missed_run_notice_answered_run_it_now_queues_a_run_once() {
+    let (w, pc, id) = setup();
+    // The runner records the missed slot and posts its notice on the server.
+    w.on_server(|b| agents::runner_record(b, &json!({"id": "run-m1", "agentId": id, "trigger": "schedule", "slot": "2026-11-16 07:00", "requestedAt": agents::now_stamp(), "where": "cloud", "status": "missed", "outcome": "Didn't run."})));
+    let q = w.on_server(|b| board_core::inbox::ask_to_run(b, agents::HELPERS_CARD, "Agent runner", "Weekly summary didn't run. Run it now?", &id));
+    assert_eq!(q.choices, vec![board_core::inbox::RUN_NOW, board_core::inbox::RUN_SKIP]);
+    // Asking twice keeps one question.
+    let q2 = w.on_server(|b| board_core::inbox::ask_to_run(b, agents::HELPERS_CARD, "Agent runner", "Weekly summary didn't run. Run it now?", &id));
+    assert_eq!(q.id, q2.id);
+    assert!(w.on_server(|b| Ok(board_core::inbox::ask_to_run(b, "", "Agent runner", "x", "agent-gone").is_err())));
+
+    // The missed run survives as "missed" and reaches the desktop.
+    w.sync(&pc);
+    let b = pc.load().unwrap();
+    assert_eq!(b.runs.iter().find(|r| r.id == "run-m1").unwrap().status, "missed");
+    assert_eq!(b.questions.iter().find(|x| x.id == q.id).unwrap().run_agent, id, "the desktop copy knows which agent");
+
+    // Answered on the desktop: a run is queued there and synced to the server.
+    board_core::commands::answer_question(&pc, &q.id, board_core::inbox::RUN_NOW, "desktop").unwrap();
+    w.sync(&pc);
+    let srv = w.server().load().unwrap();
+    let queued: Vec<_> = srv.runs.iter().filter(|r| r.agent_id == id && r.status == "queued").collect();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].trigger, "manual");
+    assert_eq!(srv.questions.iter().find(|x| x.id == q.id).unwrap().status, "answered");
+}
+
+#[test]
+fn missed_run_notice_on_the_web_and_skip() {
+    let (w, _pc, id) = setup();
+    let run_q = w.on_server(|b| board_core::inbox::ask_to_run(b, "", "Agent runner", "Missed one. Run it now?", &id));
+    let skip_q = w.on_server(|b| board_core::inbox::ask_to_run(b, "", "Agent runner", "Missed another. Run it now?", &id));
+    // "Skip it" queues nothing.
+    board_core::commands::answer_question(&w.server(), &skip_q.id, board_core::inbox::RUN_SKIP, "web").unwrap();
+    assert!(!w.server().load().unwrap().runs.iter().any(|r| r.status == "queued"));
+    // "Run it now" on the web queues a run on the server copy.
+    board_core::commands::answer_question(&w.server(), &run_q.id, board_core::inbox::RUN_NOW, "web").unwrap();
+    let b = w.server().load().unwrap();
+    let r = b.runs.iter().find(|r| r.status == "queued").unwrap();
+    assert_eq!((r.agent_id.as_str(), r.requested_where.as_str()), (id.as_str(), "web"));
+    // An ordinary question answered with the same words runs nothing.
+    let plain = w.on_server(|b| board_core::inbox::ask(b, "", "A session", "Should I?", vec![]));
+    w.on_server(|b| { b.runs.clear(); Ok(()) });
+    board_core::commands::answer_question(&w.server(), &plain.id, board_core::inbox::RUN_NOW, "web").unwrap();
+    assert!(w.server().load().unwrap().runs.is_empty());
+}
+
+#[test]
+fn runner_view_reaches_back_a_week_across_the_month() {
+    let (w, _pc, id) = setup();
+    let five_days_ago = (agents::eastern_now() - chrono::Duration::days(5)).to_rfc3339();
+    let month_ago = (agents::eastern_now() - chrono::Duration::days(40)).to_rfc3339();
+    w.on_server(|b| agents::runner_record(b, &json!({"id": "run-recent", "agentId": id, "trigger": "schedule", "slot": "x", "requestedAt": five_days_ago, "startedAt": five_days_ago, "status": "done"})));
+    w.on_server(|b| agents::runner_record(b, &json!({"id": "run-old", "agentId": id, "trigger": "schedule", "slot": "y", "requestedAt": month_ago, "startedAt": month_ago, "status": "done"})));
+    let view = agents::runner_view(&w.server().load().unwrap());
+    let ids: Vec<&str> = view["runs"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"run-recent"), "{ids:?}");
+    assert!(!ids.contains(&"run-old"), "{ids:?}");
+    assert_eq!(view["missedLookbackDays"], agents::MISSED_LOOKBACK_DAYS);
+    assert!(view["agents"][0]["updatedAt"].as_str().is_some_and(|s| !s.is_empty()), "the runner needs to know when the agent was last changed");
+}
+
+#[test]
+fn cold_card_check_asks_and_logs_but_never_removes_or_moves() {
+    let (w, pc, _) = setup();
+    Ctx::scoped(pc.clone(), Scope::full()).call("add_item", &json!({"title": "Old Novel", "track": "fiction"})).unwrap();
+    let id = agent_command(&pc, "add_cold_check_helper", &json!({}), "desktop").unwrap().as_str().unwrap().to_string();
+    assert_eq!(agent_command(&pc, "add_cold_check_helper", &json!({}), "desktop").unwrap().as_str().unwrap(), id, "set up once");
+    w.sync(&pc);
+    let b = w.server().load().unwrap();
+    let a = b.agents.iter().find(|a| a.id == id).unwrap();
+    assert_eq!(a.name, agents::COLD_CHECK_NAME);
+    assert!(a.enabled);
+    assert_eq!(a.schedule.days, vec!["mon"]);
+    assert_eq!(a.schedule.time, "07:30");
+    assert!(a.instructions.contains("never removes anything"));
+    let mut tools = a.tools.clone();
+    tools.sort();
+    assert_eq!(tools, vec!["ask_owner", "board_summary", "get_answers", "get_item", "log_activity"]);
+
+    let mut ctx = Ctx::scoped(w.server(), agents::key_scope(a).scope());
+    // It can ask about any card and log on it.
+    assert!(ctx.call("ask_owner", &json!({"id": "old-novel", "from": agents::COLD_CHECK_NAME, "question": "Keep it going?", "choices": ["Keep going", "Park it", "Drop it"]})).is_ok());
+    assert!(ctx.call("get_answers", &json!({"from": agents::COLD_CHECK_NAME})).unwrap().contains("Keep it going?"));
+    assert!(ctx.call("log_activity", &json!({"id": "old-novel", "text": "Kept going after the cold card check."})).is_ok());
+    // But it can't change a card any other way.
+    assert!(ctx.call("update_item", &json!({"id": "old-novel", "fields": {"title": "x"}})).is_err());
+    assert!(ctx.call("move_item", &json!({"id": "old-novel", "stage": "out"})).is_err());
+    assert!(ctx.call("add_item", &json!({"title": "x", "track": "fiction"})).is_err());
+    assert!(ctx.call("remove_item", &json!({"id": "old-novel"})).is_err());
+    assert!(w.server().load().unwrap().get("old-novel").is_some());
+}

@@ -7,6 +7,7 @@ export interface Agent {
   instructions: string; schedule: Schedule; model: string; perRunCap: number; monthlyCap: number;
   maxTurns: number; enabled: boolean; memory: { id: string; at: string; text: string; by: string }[];
   keyId: string;
+  createdAt?: string; updatedAt?: string;
   /** The owner's choice of scheduler account for each of the agent's accounts. */
   postTo?: Record<string, string>;
 }
@@ -66,6 +67,76 @@ export function dueSlot(a: Agent, runs: Run[], now: Date): string | null {
   const slotMs = now.getTime() - (e.minutes - at) * 60_000 - now.getUTCSeconds() * 1000 - now.getUTCMilliseconds();
   const handled = runs.some((r) => r.agentId === a.id && (r.slot === slot || Date.parse(r.requestedAt) >= slotMs));
   return handled ? null : slot;
+}
+
+/** How far back the runner looks for scheduled runs that never happened. */
+export const MISSED_LOOKBACK_DAYS = 7;
+
+/** The moment a wall-clock date and time in Eastern time names, in ms. */
+export function easternMs(date: string, time: string): number {
+  const [y, mo, d] = date.split("-").map(Number);
+  const [h, mi] = time.split(":").map(Number);
+  const wall = Date.UTC(y, mo - 1, d, h, mi);
+  const offsetMin = (at: number) => {
+    const o = eastern(new Date(at)).offset;
+    const sign = o.startsWith("-") ? -1 : 1;
+    return sign * (Number(o.slice(1, 3)) * 60 + Number(o.slice(4, 6)));
+  };
+  // Guess with the offset at the wall time, then correct it once (daylight saving).
+  let t = wall - offsetMin(wall) * 60_000;
+  t = wall - offsetMin(t) * 60_000;
+  return t;
+}
+
+/**
+ * This agent's scheduled slots from the last week that never ran and can no
+ * longer be caught up, oldest first. A slot counts as handled by any run
+ * recorded for it, or by a run asked for on the same day after its time.
+ * Slots from before the agent was last changed aren't counted, since its
+ * schedule may have been different then.
+ */
+export function missedSlots(a: Agent, runs: Run[], now: Date, lookbackDays = MISSED_LOOKBACK_DAYS): string[] {
+  if (!a.enabled || !a.schedule.time || !a.schedule.days.length) return [];
+  const since = Date.parse(a.updatedAt || a.createdAt || "");
+  if (isNaN(since)) return [];
+  const today = eastern(now).date;
+  const [y, m, d] = today.split("-").map(Number);
+  const out: string[] = [];
+  for (let back = lookbackDays; back >= 0; back--) {
+    const day = new Date(Date.UTC(y, m - 1, d - back, 12));
+    const date = day.toISOString().slice(0, 10);
+    if (!a.schedule.days.includes(DAYS[day.getUTCDay()])) continue;
+    const at = easternMs(date, a.schedule.time);
+    if (at <= since || at < now.getTime() - lookbackDays * 86_400_000) continue;
+    if (at + CATCH_UP_MINUTES * 60_000 >= now.getTime()) continue;
+    const slot = `${date} ${a.schedule.time}`;
+    const handled = runs.some((r) => {
+      if (r.agentId !== a.id) return false;
+      if (r.slot === slot) return true;
+      const t = Date.parse(r.requestedAt);
+      return t >= at && t < at + 86_400_000;
+    });
+    if (!handled) out.push(slot);
+  }
+  return out;
+}
+
+/** A slot in words: "Mon Nov 16, 7:00 AM". */
+export function slotWords(slot: string): string {
+  const [date, time] = slot.split(" ");
+  const [y, m, d] = date.split("-").map(Number);
+  const [h, mi] = time.split(":").map(Number);
+  const day = new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+  return `${day}, ${h % 12 || 12}:${String(mi).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
+/** The notice for an agent's missed runs. */
+export function missedNotice(a: Agent, slots: string[]): string {
+  const last = slotWords(slots[slots.length - 1]);
+  const what = slots.length === 1
+    ? `${a.name} didn't run at its scheduled time, ${last} Eastern.`
+    : `${a.name} missed ${slots.length} scheduled runs, the last on ${last} Eastern.`;
+  return `${what} The agent runner was offline or couldn't reach the board then. Run it now?`;
 }
 
 export function spent(runs: Run[], month: string, agentId?: string): number {

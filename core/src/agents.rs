@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const RUNS_KEEP: usize = 200;
+/// How far back the runner looks for scheduled runs that never happened.
+pub const MISSED_LOOKBACK_DAYS: i64 = 7;
 /// The cap for all agents together when the owner hasn't set one.
 pub const DEFAULT_MONTHLY_CAP: f64 = 50.0;
 pub const MAX_PER_RUN_CAP: f64 = 10.0;
@@ -123,7 +125,8 @@ pub struct AgentRun {
     /// Where it ran: "cloud" (or, later, "desktop").
     #[serde(rename = "where")]
     pub place: String,
-    /// "queued", "running", "done", "failed" or "skipped".
+    /// "queued", "running", "done", "failed", "skipped" or "missed" (its
+    /// scheduled time passed while the runner was offline).
     pub status: String,
     /// The agent's closing message, or why it failed or was skipped.
     pub outcome: String,
@@ -262,7 +265,7 @@ impl AgentRun {
         self.tools_used.truncate(100);
         self.approvals_created.truncate(50);
         self.est_cost = money(self.est_cost, 1000.0);
-        if !["queued", "running", "done", "failed", "skipped"].contains(&self.status.as_str()) {
+        if !["queued", "running", "done", "failed", "skipped", "missed"].contains(&self.status.as_str()) {
             self.status = "failed".into();
         }
         self
@@ -474,6 +477,45 @@ pub fn add_summary_helper(b: &mut Board) -> Result<String, String> {
     save(b, &v)
 }
 
+pub const COLD_CHECK_NAME: &str = "Cold card check";
+
+/// Set up the cold card check: once a week it asks the owner, one question
+/// per card on the Gone cold list, whether to keep it going, park it or drop
+/// it. It can only read, ask, and add a line to a card's log; it never
+/// removes, moves or rewrites a card.
+pub fn add_cold_check_helper(b: &mut Board) -> Result<String, String> {
+    if let Some(a) = b.agents.iter().find(|a| a.is_live() && a.name == COLD_CHECK_NAME) {
+        return Ok(a.id.clone());
+    }
+    let instructions = format!(
+        "Once a week, ask the owner what to do about cards that have gone cold, and record his \"keep going\" answers. Use \"{n}\" as \"from\" whenever you ask.
+
+1. Call get_answers with from \"{n}\" to see your earlier questions.
+2. For each of them answered \"Keep going\" whose card is still on the Gone cold list: call log_activity with only id and the text \"Kept going after the cold card check.\" Leave next, status and date alone.
+3. Call board_summary and take the Gone cold list, oldest first. Skip a card if you have a question on it that is still open, or one answered in the last 90 days with anything other than \"Keep going\".
+4. For each remaining card, at most 5 in one run, call ask_owner with the card's id, from \"{n}\", the choices \"Keep going\", \"Park it\" and \"Drop it\", and a question like:
+   \"<title> hasn't been worked on since <date> (<days> days). Keep it going, park it for 90 days, or drop it? If you drop it, remove the card yourself; this check never removes anything.\"
+   Use the card's title as it is on the board, and its last worked-on date in words (\"Sep 2\").
+
+Never remove, move or rename a card, and change nothing else. Answers other than the three choices: treat them as \"Park it\" and mention them in your final message. End with which cards you asked about and which you logged.",
+        n = COLD_CHECK_NAME
+    );
+    let v = json!({
+        "name": COLD_CHECK_NAME,
+        "tracks": [],
+        "writeCards": [],
+        "tools": ["board_summary", "get_item", "ask_owner", "get_answers", "log_activity"],
+        "instructions": instructions,
+        "schedule": {"days": ["mon"], "time": "07:30"},
+        "model": DEFAULT_MODEL,
+        "perRunCap": 0.5,
+        "monthlyCap": 5.0,
+        "maxTurns": 20,
+        "enabled": true,
+    });
+    save(b, &v)
+}
+
 // ---------- what the runner sees and records ----------
 
 /// The access an agent's board key should have.
@@ -534,13 +576,19 @@ pub fn runner_notes(b: &mut Board, id: &str, notes: &[String]) -> Result<(), Str
 /// Everything the runner needs: live agents, waiting runs, and the runs that
 /// count toward this month's spending.
 pub fn runner_view(b: &Board) -> Value {
-    let month = eastern_now().format("%Y-%m").to_string();
-    let recent: Vec<&AgentRun> = b.runs.iter().filter(|r| r.status == "queued" || r.status == "running" || r.started_at.starts_with(&month) || r.requested_at.starts_with(&month)).collect();
+    let now = eastern_now();
+    let month = now.format("%Y-%m").to_string();
+    // A week and a day back, so the runner can tell which scheduled runs
+    // were missed, even across the start of a month.
+    let since = now - chrono::Duration::days(MISSED_LOOKBACK_DAYS + 1);
+    let lately = |s: &str| chrono::DateTime::parse_from_rfc3339(s).is_ok_and(|t| t >= since);
+    let recent: Vec<&AgentRun> = b.runs.iter().filter(|r| r.status == "queued" || r.status == "running" || r.started_at.starts_with(&month) || r.requested_at.starts_with(&month) || lately(&r.requested_at)).collect();
     json!({
         "agents": b.agents.iter().filter(|a| a.is_live()).collect::<Vec<_>>(),
         "runs": recent,
         "monthlyCap": monthly_cap(b),
         "month": month,
+        "missedLookbackDays": MISSED_LOOKBACK_DAYS,
     })
 }
 

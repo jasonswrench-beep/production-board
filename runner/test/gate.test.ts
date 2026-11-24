@@ -117,3 +117,42 @@ test("the scheduler client itself refuses a past time and never omits the time",
   assert.equal(sent!.scheduledAt, "2026-11-22T15:00:00.000Z");
   assert.equal(sent!.contentType, "TEXT");
 });
+
+test("a missed scheduled run is recorded and the owner told once, with Run it now", async () => {
+  const runs: Record<string, unknown>[] = [];
+  const notices: Record<string, unknown>[] = [];
+  const agent = {
+    id: "agent-weekly", name: "Weekly summary", tracks: [], writeCards: ["board-helpers"], tools: [], instructions: "",
+    schedule: { days: ["mon"], time: "07:00" }, model: "m", perRunCap: 1, monthlyCap: 6, maxTurns: 10, enabled: true, memory: [], keyId: "k1",
+    createdAt: "2026-11-01T09:00:00.000-05:00", updatedAt: "2026-11-01T09:00:00.000-05:00",
+  };
+  let lookback: number | undefined = 7;
+  const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "Content-Type": "application/json" } });
+  const f = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    if (url.endsWith("/api/runner/poll")) return json({ agents: [agent], runs: [...runs], monthlyCap: 50, month: "2026-11", newKeys: {}, missedLookbackDays: lookback });
+    if (url.endsWith("/api/runner/notice")) { notices.push(body); return json({ id: "q-1" }); }
+    if (url.endsWith("/api/runner/run")) { runs.push(body.run); return json({ ok: true }); }
+    return json({ ok: true });
+  }) as typeof fetch;
+  const runner = new Runner({ boardUrl: "http://board.test", runnerKey: "rk", dataDir: mkdtempSync(join(tmpdir(), "missed-")), fetchImpl: f });
+  const later = new Date("2026-11-16T20:00:00Z"); // Mon 3:00 PM Eastern, past the catch-up window
+  await runner.tick(later);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].runAgent, "agent-weekly");
+  assert.equal(notices[0].cardId, "board-helpers");
+  assert.match(String(notices[0].text), /^Weekly summary didn't run at its scheduled time, Mon, Nov 16, 7:00 AM Eastern\./);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].status, "missed");
+  assert.equal(runs[0].slot, "2026-11-16 07:00");
+  assert.equal(runs[0].estCost, 0);
+  // The next round sees the recorded run and says nothing more.
+  await runner.tick(new Date("2026-11-16T20:01:00Z"));
+  assert.equal(notices.length, 1);
+  assert.equal(runs.length, 1);
+  // A board that doesn't send past runs (older version) gets no notices.
+  runs.length = 0; lookback = undefined;
+  await runner.tick(new Date("2026-11-16T20:02:00Z"));
+  assert.equal(notices.length, 1);
+});

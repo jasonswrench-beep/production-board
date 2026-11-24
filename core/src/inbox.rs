@@ -44,6 +44,9 @@ pub struct Question {
     pub answered_at: String,
     /// "desktop" or "web".
     pub answered_where: String,
+    /// For a notice about an agent (a missed run): the agent to run when the
+    /// owner answers RUN_NOW. Set only by the board, never by an asker.
+    pub run_agent: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -137,6 +140,7 @@ impl Question {
         self.from = clip(&self.from, MAX_SHORT);
         self.choices = self.choices.iter().map(|c| clip(c, MAX_SHORT)).filter(|c| !c.is_empty()).take(MAX_CHOICES).collect();
         self.answer = clip(&self.answer, MAX_TEXT);
+        self.run_agent = clip(&self.run_agent, MAX_SHORT);
         if self.status != "answered" {
             self.status = "open".into();
         }
@@ -196,6 +200,22 @@ pub fn ask(b: &mut Board, card_id: &str, from: &str, text: &str, choices: Vec<St
     let q = Question { id: new_id("q", text), card_id: card_id.into(), from: from.into(), text: text.into(), choices, asked_at: now_stamp(), status: "open".into(), ..Default::default() }.clean();
     b.questions.push(q.clone());
     Ok(q)
+}
+
+/// The answers to a notice about an agent's missed run.
+pub const RUN_NOW: &str = "Run it now";
+pub const RUN_SKIP: &str = "Skip it";
+
+/// A notice from the runner about an agent, which the owner can answer with
+/// RUN_NOW to queue a run of it.
+pub fn ask_to_run(b: &mut Board, card_id: &str, from: &str, text: &str, agent_id: &str) -> Result<Question, String> {
+    if !b.agents.iter().any(|a| a.id == agent_id && a.is_live()) {
+        return Err("That agent isn't on the board.".into());
+    }
+    let q = ask(b, card_id, from, text, vec![RUN_NOW.into(), RUN_SKIP.into()])?;
+    let stored = b.questions.iter_mut().find(|x| x.id == q.id).expect("just asked");
+    stored.run_agent = agent_id.into();
+    Ok(stored.clone())
 }
 
 fn clean_images(v: &[String]) -> Vec<String> {
@@ -270,6 +290,12 @@ pub fn answer(b: &mut Board, id: &str, text: &str, place: &str) -> Result<(), St
     q.status = "answered".into();
     q.answered_at = now_stamp();
     q.answered_where = clean_where(place);
+    let run = (q.answer == RUN_NOW).then(|| q.run_agent.clone()).filter(|a| !a.is_empty());
+    if let Some(agent) = run {
+        // A run already waiting or under way does the same job; an agent
+        // removed since has nothing to run. Either way the answer stands.
+        let _ = crate::agents::ask_run(b, &agent, place);
+    }
     Ok(())
 }
 
