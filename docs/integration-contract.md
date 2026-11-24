@@ -163,6 +163,7 @@ Only keys allowed to change cards can write, and only on their tracks.
 | Tool | Arguments | Effect |
 |---|---|---|
 | `log_activity` | `id`, `text`, optional `date`, `next`, `status` | Adds a log line, sets `touched`, and optionally replaces the next step and status. **The usual way to report work.** |
+| `log_line` | `id`, `text` | Adds a log line dated today and sets `touched`; any other argument is refused. Offered only to helper agents whose tool list includes it, not to other keys. |
 | `update_item` | `id`, `fields` | Changes only the fields given (section 2). Lists have safer add and remove forms: `add_links` / `remove_links`, `add_open` / `resolve_open`, `add_decisions`. |
 | `move_item` | `id`, `stage`, optional `track` | Moves the card, sets `touched` and logs the move. A key limited to certain tracks can't move a card onto a track outside them. |
 | `add_item` | `title`, `track`, other fields | New card. Its id comes back in the reply text. |

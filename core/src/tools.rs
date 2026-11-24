@@ -43,6 +43,9 @@ impl Scope {
         !self.read_only && self.tracks.is_none() && self.write_cards.is_none() && self.tools.is_none() && self.write_tracks.is_none() && self.accounts.is_none() && self.media_tags.is_none()
     }
     pub fn offers(&self, tool: &str) -> bool {
+        if tool == LOG_LINE && self.tools.is_none() {
+            return false;
+        }
         (!self.read_only || READ_TOOLS.contains(&tool)) && self.tools.as_ref().is_none_or(|t| t.iter().any(|x| x == tool))
     }
     fn check_card(&self, id: &str) -> Result<(), String> {
@@ -78,6 +81,10 @@ impl Scope {
 
 /// Tools that only read the board.
 pub const READ_TOOLS: &[&str] = &["board_summary", "list_items", "get_item", "list_tracks", "get_answers", "list_media"];
+
+/// A narrower log_activity, for keys that may add log lines and change
+/// nothing else on a card. Offered only to keys that list their tools.
+pub const LOG_LINE: &str = "log_line";
 
 pub struct ToolDef {
     pub name: &'static str,
@@ -218,6 +225,16 @@ pub fn tool_defs(staged: bool) -> Vec<ToolDef> {
             schema: json!({"type": "object", "properties": {
                 "tag": {"type": "string", "description": "Only images with this tag"}
             }}),
+        });
+    }
+    if !staged {
+        v.push(ToolDef {
+            name: LOG_LINE,
+            description: "Add one line to a card's activity log, dated today, which also marks the card as worked on today. It can't change anything else on the card.".into(),
+            schema: json!({"type": "object", "properties": {
+                "id": {"type": "string"},
+                "text": {"type": "string", "description": "What to log, one short line"}
+            }, "required": ["id", "text"], "additionalProperties": false}),
         });
     }
     if staged {
@@ -387,6 +404,15 @@ impl Ctx {
                 let text = s("text").ok_or("log_activity needs text.")?;
                 let (date, next, status) = (s("date"), s("next"), s("status"));
                 self.write(|_| Ok(Op::Log { id: id.clone(), text: text.clone(), date: date.clone(), next: next.clone(), status: status.clone() }))
+            }
+            LOG_LINE => {
+                if let Some(k) = a.keys().find(|k| !["id", "text"].contains(&k.as_str())) {
+                    return Err(format!("log_line takes only id and text, not {k}."));
+                }
+                let id = self.resolve(&s("id").unwrap_or_default())?;
+                self.check_writable(&id)?;
+                let text = s("text").ok_or("log_line needs text.")?;
+                self.write(|_| Ok(Op::Log { id: id.clone(), text: text.clone(), date: None, next: None, status: None }))
             }
             "ask_owner" | "request_approval" | "get_answers" if self.staged.is_some() => Err("That tool isn't offered in the assistant panel.".into()),
             "ask_owner" => {

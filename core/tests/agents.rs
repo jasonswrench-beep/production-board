@@ -298,14 +298,30 @@ fn cold_card_check_asks_and_logs_but_never_removes_or_moves() {
     assert!(a.instructions.contains("never removes anything"));
     let mut tools = a.tools.clone();
     tools.sort();
-    assert_eq!(tools, vec!["ask_owner", "board_summary", "get_answers", "get_item", "log_activity"]);
+    assert_eq!(tools, vec!["ask_owner", "board_summary", "get_answers", "get_item", "log_line"]);
 
     let mut ctx = Ctx::scoped(w.server(), agents::key_scope(a).scope());
     // It can ask about any card and log on it.
     assert!(ctx.call("ask_owner", &json!({"id": "old-novel", "from": agents::COLD_CHECK_NAME, "question": "Keep it going?", "choices": ["Keep going", "Park it", "Drop it"]})).is_ok());
     assert!(ctx.call("get_answers", &json!({"from": agents::COLD_CHECK_NAME})).unwrap().contains("Keep it going?"));
-    assert!(ctx.call("log_activity", &json!({"id": "old-novel", "text": "Kept going after the cold card check."})).is_ok());
-    // But it can't change a card any other way.
+    let before = w.server().load().unwrap().get("old-novel").unwrap().clone();
+    assert!(ctx.call("log_line", &json!({"id": "old-novel", "text": "Kept going after the cold card check."})).is_ok());
+    let after = w.server().load().unwrap().get("old-novel").unwrap().clone();
+    assert_eq!(after.log.len(), before.log.len() + 1);
+    // A log line can't carry a next step, a status or a date with it.
+    for extra in ["next", "status", "date"] {
+        let mut v = json!({"id": "old-novel", "text": "x"});
+        v[extra] = json!("2020-01-01");
+        assert!(ctx.call("log_line", &v).is_err(), "{extra}");
+        assert!(ctx.call("log_activity", &v).is_err(), "{extra}");
+    }
+    assert!(ctx.call("log_activity", &json!({"id": "old-novel", "text": "x"})).is_err());
+    let now = w.server().load().unwrap().get("old-novel").unwrap().clone();
+    assert_eq!((&now.next, &now.status, &now.stage, &now.title, now.log.len()), (&before.next, &before.status, &before.stage, &before.title, after.log.len()));
+    // Keys that don't list their tools aren't offered it.
+    assert!(!Scope::full().offers("log_line"));
+    assert!(Ctx::scoped(w.server(), Scope::full()).call("log_line", &json!({"id": "old-novel", "text": "x"})).is_err());
+    // And it can't change a card any other way.
     assert!(ctx.call("update_item", &json!({"id": "old-novel", "fields": {"title": "x"}})).is_err());
     assert!(ctx.call("move_item", &json!({"id": "old-novel", "stage": "out"})).is_err());
     assert!(ctx.call("add_item", &json!({"title": "x", "track": "fiction"})).is_err());

@@ -44,7 +44,7 @@ pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 /// Board tools an agent may be given. Anything outside the board isn't here.
 pub const AGENT_TOOLS: &[&str] = &[
     "board_summary", "list_items", "get_item", "list_tracks", "get_answers", "list_media",
-    "log_activity", "update_item", "move_item", "add_item", "ask_owner", "request_approval",
+    "log_line", "log_activity", "update_item", "move_item", "add_item", "ask_owner", "request_approval",
 ];
 
 pub const DAYS: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -481,8 +481,8 @@ pub const COLD_CHECK_NAME: &str = "Cold card check";
 
 /// Set up the cold card check: once a week it asks the owner, one question
 /// per card on the Gone cold list, whether to keep it going, park it or drop
-/// it. It can only read, ask, and add a line to a card's log; it never
-/// removes, moves or rewrites a card.
+/// it. Its tools only read, ask, and add a line to a card's log (log_line), so
+/// it can't remove, move or rewrite a card.
 pub fn add_cold_check_helper(b: &mut Board) -> Result<String, String> {
     if let Some(a) = b.agents.iter().find(|a| a.is_live() && a.name == COLD_CHECK_NAME) {
         return Ok(a.id.clone());
@@ -491,7 +491,7 @@ pub fn add_cold_check_helper(b: &mut Board) -> Result<String, String> {
         "Once a week, ask the owner what to do about cards that have gone cold, and record his \"keep going\" answers. Use \"{n}\" as \"from\" whenever you ask.
 
 1. Call get_answers with from \"{n}\" to see your earlier questions.
-2. For each of them answered \"Keep going\" whose card is still on the Gone cold list: call log_activity with only id and the text \"Kept going after the cold card check.\" Leave next, status and date alone.
+2. For each of them answered \"Keep going\" whose card is still on the Gone cold list: call log_line with its id and the text \"Kept going after the cold card check.\"
 3. Call board_summary and take the Gone cold list, oldest first. Skip a card if you have a question on it that is still open, or one answered in the last 90 days with anything other than \"Keep going\".
 4. For each remaining card, at most 5 in one run, call ask_owner with the card's id, from \"{n}\", the choices \"Keep going\", \"Park it\" and \"Drop it\", and a question like:
    \"<title> hasn't been worked on since <date> (<days> days). Keep it going, park it for 90 days, or drop it? If you drop it, remove the card yourself; this check never removes anything.\"
@@ -504,7 +504,7 @@ Never remove, move or rename a card, and change nothing else. Answers other than
         "name": COLD_CHECK_NAME,
         "tracks": [],
         "writeCards": [],
-        "tools": ["board_summary", "get_item", "ask_owner", "get_answers", "log_activity"],
+        "tools": ["board_summary", "get_item", "ask_owner", "get_answers", "log_line"],
         "instructions": instructions,
         "schedule": {"days": ["mon"], "time": "07:30"},
         "model": DEFAULT_MODEL,

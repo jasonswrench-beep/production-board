@@ -268,6 +268,18 @@ fn agent_runner_reads_agents_records_runs_and_gets_its_keys() {
     assert!(tool(&url, &akey, "log_activity", json!({"id": other, "text": "x"})).0);
     assert!(tool(&url, &akey, "move_item", json!({"id": "board-helpers", "stage": "build"})).0);
 
+    // The cold card check's key can add a log line but not set a next step.
+    let cid = board_core::commands::agent_command(&pc, "add_cold_check_helper", &json!({}), "desktop").unwrap().as_str().unwrap().to_string();
+    http::sync(&pc, &url, KEY).unwrap();
+    let pk = post(&format!("{url}/api/runner/poll"), RUNNER, json!({"have": {aid.clone(): kid.clone()}})).unwrap();
+    let ckey = pk["newKeys"][&cid]["key"].as_str().unwrap().to_string();
+    let list = post(&format!("{url}/mcp"), &ckey, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"log_line") && !names.contains(&"log_activity"), "{names:?}");
+    assert!(tool(&url, &ckey, "log_line", json!({"id": "board-helpers", "text": "x", "next": "Overwritten"})).0);
+    assert!(tool(&url, &ckey, "log_activity", json!({"id": "board-helpers", "text": "x", "status": "Overwritten"})).0);
+    assert!(!tool(&url, &ckey, "log_line", json!({"id": "board-helpers", "text": "Kept going after the cold card check."})).0);
+
     // The API key: checked, held until the runner confirms, never shown back.
     assert_eq!(post(&format!("{url}/api/agents/api-key"), KEY, json!({"key": "short"})).unwrap_err().0, 400);
     let st = post(&format!("{url}/api/agents/api-key"), KEY, json!({"key": "test-api-key-0000000000000000"})).unwrap();

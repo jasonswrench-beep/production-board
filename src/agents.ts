@@ -33,7 +33,7 @@ const DAYS: [string, string][] = [["sun", "Sun"], ["mon", "Mon"], ["tue", "Tue"]
 const DAY_NAMES: Record<string, string> = { sun: "Sundays", mon: "Mondays", tue: "Tuesdays", wed: "Wednesdays", thu: "Thursdays", fri: "Fridays", sat: "Saturdays" };
 const TOOL_LABELS: Record<string, string> = {
   board_summary: "Read the board summary", list_items: "List cards", get_item: "Read a card", list_tracks: "List tracks",
-  get_answers: "Read answers to its questions", list_media: "Look through the image library", log_activity: "Log activity on a card", update_item: "Change a card's fields",
+  get_answers: "Read answers to its questions", list_media: "Look through the image library", log_line: "Add a line to a card's log, nothing else", log_activity: "Log activity on a card, and its next step and status", update_item: "Change a card's fields",
   move_item: "Move a card", add_item: "Add a card", ask_owner: "Ask you a question", request_approval: "Ask your approval for an outside action",
 };
 const STATUS: Record<string, string> = { queued: "Waiting to start", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped", missed: "Missed" };
@@ -174,6 +174,10 @@ function agentCard(a: Agent): HTMLElement {
     if (a.writeCards.length) changes = `Changes only ${a.writeCards.join(", ")}.`;
     else if (a.writeTracks?.length) changes = `Changes and adds cards only on ${a.writeTracks.map(label).join(", ")}.`;
     else changes = "Can change cards on those tracks.";
+  }
+  if (a.tools.includes("log_line") && !a.tools.some((t) => ["log_activity", "update_item", "move_item", "add_item"].includes(t))) {
+    const where = a.writeCards.length ? `, only to ${a.writeCards.join(", ")}` : a.writeTracks?.length ? `, only on ${a.writeTracks.map(label).join(", ")}` : "";
+    changes = `Adds log lines to cards${where}; can't change anything else on them.`;
   }
   if (a.accounts?.length) changes += ` Proposes posts only for ${a.accounts.join(", ")}.`;
   reach.textContent = `Reads ${tracks}. ${changes}`;

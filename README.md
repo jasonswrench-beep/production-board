@@ -98,7 +98,7 @@ Every run is recorded: when, why (scheduled or asked from the desktop or web), w
 
 **Missed runs.** If an agent's scheduled time passes while the runner is offline or can't reach the board, the runner still starts it up to 6 hours late. After that, it records the run as **Missed** and says so in Waiting on you, once per agent, with **Run it now** and **Skip it**. Answering **Run it now**, on the desktop or the web, starts one run. The runner looks back 7 days, and never before the agent was last edited, since its schedule may have been different then.
 
-**Cold card check.** **Agents → Set up the cold card check** adds a helper that runs Mondays at 7:30 AM. For each card on the Gone cold list, at most 5 a week, it asks in Waiting on you whether to keep it going, park it for 90 days, or drop it. At its next run, a "Keep going" answer becomes a line in the card's log, which takes the card off the list. A parked or dropped card isn't asked about again for 90 days. The helper can only read the board, ask, and add log lines: it never removes, moves or rewrites a card, so a card you drop is one you remove yourself.
+**Cold card check.** **Agents → Set up the cold card check** adds a helper that runs Mondays at 7:30 AM. For each card on the Gone cold list, at most 5 a week, it asks in Waiting on you whether to keep it going, park it for 90 days, or drop it. At its next run, a "Keep going" answer becomes a line in the card's log, which takes the card off the list. A parked or dropped card isn't asked about again for 90 days. The helper's tools only read the board, ask, and add log lines (`log_line`), and the server refuses anything else: it can't remove, move or rewrite a card, next step and status included, so a card you drop is one you remove yourself.
 
 ### The three lists
 
@@ -142,6 +142,7 @@ Tools:
 | `move_item` | Change stage, optionally track; stamps today and logs the move |
 | `add_item` | New item |
 | `log_activity` | Log work done, stamp the date, optionally set next step and status |
+| `log_line` | Add a log line and nothing else; only for helper agents given it |
 | `list_tracks` | Tracks and stages |
 | `ask_owner` | Post a question to Waiting on you; returns its id |
 | `get_answers` | Check questions and approvals by id, or everything from one asker |
