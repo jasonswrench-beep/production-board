@@ -8,7 +8,9 @@ The app runs fully offline with the assistant switched off.
 
 ## Installing
 
-Run `Production Board_1.0.0_x64-setup.exe`. It installs for the current user only (no administrator prompt) and adds a Start menu entry.
+**Windows:** run the `-windows-setup.exe` from the release. It installs for the current user only (no administrator prompt) and adds a Start menu entry.
+
+**Mac (Apple silicon, macOS 11 or later):** open the `-mac-apple-silicon.dmg` from the release and drag **Production Board** into **Applications**. The Mac build is not yet signed with an Apple developer certificate, so the first time it opens the Mac says it could not verify it. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Production Board, and confirm. After that it opens normally.
 
 On first run the app offers to import `production-board-seed.json` from the Downloads folder, to import another board file, or to start with an empty board.
 
@@ -17,7 +19,8 @@ On first run the app offers to import `production-board-seed.json` from the Down
 The whole board is one file:
 
 ```
-Documents\Production Board\board.json
+Documents\Production Board\board.json        (Windows)
+~/Documents/Production Board/board.json      (Mac)
 ```
 
 If Documents is synced (for example to a cloud drive), the board is synced with it. Settings → Board data shows the exact path and has a **Show in folder** button.
@@ -39,7 +42,7 @@ To restore, use **Import a board file** with an export or a backup copy. Importi
 
 The file format is the same as the seed and export files: `{ "projects": [ ... ] }`, one record per item with the fields `id, title, track, stage, kind, byline, words, status, next, open[], decisions[], files, dueLabel, dueDate, touched, log[]`. Dates are `YYYY-MM-DD`.
 
-App settings (not the board) are in `%APPDATA%\Production Board\settings.json`. An API key, if used, is stored in Windows Credential Manager under "Production Board", never in a file.
+App settings (not the board) are in `%APPDATA%\Production Board\settings.json` on Windows and `~/Library/Application Support/Production Board/settings.json` on a Mac. An API key, if used, is stored in the system's own credential store under "Production Board" (Windows Credential Manager, or the Keychain on a Mac), never in a file.
 
 ## Using the board
 
@@ -92,7 +95,7 @@ What keeps an agent in its lane, in code rather than in its instructions:
 
 **Spending.** No run starts once this month's runs reach the monthly cap for all agents together (set under **Agents → Spending**, $50 to start) or the agent's own cap. Waiting on you says so when that happens. Each run gets at most its per-run limit, or less near a cap. Costs are the runner's estimates, so also set a monthly limit in the API account itself.
 
-**The API key** is entered once under **Agents → API key** on the desktop. It goes to the server over the encrypted connection and waits in memory until the runner has it. It is never written to the board, the server's data folder or a sync message. The desktop keeps its own copy in Windows Credential Manager. The screen shows whether the runner is online and has a key, never the key itself.
+**The API key** is entered once under **Agents → API key** on the desktop. It goes to the server over the encrypted connection and waits in memory until the runner has it. It is never written to the board, the server's data folder or a sync message. The desktop keeps its own copy in Windows Credential Manager or the Mac Keychain. The screen shows whether the runner is online and has a key, never the key itself.
 
 Every run is recorded: when, why (scheduled or asked from the desktop or web), what it cost, which tools it used, and its closing message. The last 200 runs are kept. Agents are set up and edited on the desktop; the web board shows them and has **Run now**. To try one out, choose **Set up the weekly summary helper**. It reads the whole board every Monday at 7:00 AM and writes a short summary to the log of a **Board helpers** card, the only card it can change.
 
@@ -164,7 +167,7 @@ The server for this board is at **board.jasonswrench.com**.
 
 ### Turning it on
 
-In the desktop app: **Settings → Sync**. Enter the server address and the access key, then choose **Turn on sync**. The key is kept in Windows Credential Manager. In the same section, set the password for the web page. Setting a new password signs out every browser. **Copy access key** puts the key on the clipboard for connecting an agent session elsewhere.
+In the desktop app: **Settings → Sync**. Enter the server address and the access key, then choose **Turn on sync**. The key is kept in Windows Credential Manager or the Mac Keychain. In the same section, set the password for the web page. Setting a new password signs out every browser. **Copy access key** puts the key on the clipboard for connecting an agent session elsewhere.
 
 ### Access keys for other tools
 
@@ -236,6 +239,8 @@ npm run app:build     # installer in src-tauri/target/release/bundle/nsis/
 npm run app:dev       # run with live reload
 npm test              # every test: sync, server, watch lists, MCP server
 ```
+
+The Mac installer is built on a GitHub Mac runner by `.github/workflows/mac.yml`, from a release tag. Pushing a `v*` tag starts it, or start it by hand under **Actions → Mac installer → Run workflow** with the tag. The `.dmg` (Apple silicon) is kept on the run's page and attached to that tag's release, as a draft release if there is none yet. Signing and notarization are not set up yet; the workflow file lists the secrets they will need.
 
 The shared board code (`core/`) and the server (`server/`) have their own tests:
 
