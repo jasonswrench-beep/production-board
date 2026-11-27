@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "board-core"
-version = "1.10.1"
+version = "1.10.2"
 dependencies = [
  "chrono",
  "dirs",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "production-board-server"
-version = "1.10.1"
+version = "1.10.2"
 dependencies = [
  "argon2",
  "board-core",
