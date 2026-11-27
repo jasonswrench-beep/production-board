@@ -594,7 +594,27 @@ fn watch(app: AppHandle, store: Store) {
     });
 }
 
+/// Give this process the same app ID as the installer's shortcuts, so Windows
+/// puts the window on the button of a pinned or Start menu shortcut however
+/// the app was started. Without it, a window opened any other way gets a
+/// taskbar button of its own beside the pinned one.
+#[cfg(windows)]
+fn claim_app_id(id: &str) {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+    let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+    // A failure only means the old grouping, so there's nothing to report.
+    unsafe {
+        SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+    }
+}
+
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    claim_app_id(&context.config().identifier);
     let store = Store::open_default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -618,6 +638,6 @@ pub fn run() {
             sync_status, sync_now, sync_keep_off, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys,
             agent_command, agents_set_key, agents_clear_key, runner_status, media_upload, media_data
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Production Board");
 }
