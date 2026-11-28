@@ -110,17 +110,23 @@ jobs:
           xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 2h
           xcrun stapler staple "$dmg"
 
+      # The build removes the loose .app once it is in the .dmg, so the app
+      # is checked inside the mounted .dmg.
       - name: Check the signatures
         run: |
           set -euo pipefail
-          app="$(ls -d src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app)"
           dmg="$(ls src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=2 "$app"
           codesign --verify --verbose=2 "$dmg"
           xcrun stapler validate "$dmg"
           spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+          mnt="$RUNNER_TEMP/dmg-check"
+          mkdir -p "$mnt"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mnt"
+          trap 'hdiutil detach "$mnt" -quiet || true' EXIT
+          app="$(ls -d "$mnt"/*.app)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
 
       # Named like the other release files: Production-Board-<version>-mac-apple-silicon.dmg
       - name: Name the .dmg
