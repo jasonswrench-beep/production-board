@@ -175,7 +175,8 @@ jobs:
               "Draft made by the Mac installer build. Add the notes and the Windows installer, then publish." \
               "SHA-256 of $DMG: \`$sha\`" > notes.md
             gh release create "$TAG" --draft --verify-tag \
-              --title "Production Board ${TAG#v}" --notes-file notes.md
+              --title "Production Board ${TAG#v}" --notes-file notes.md \
+              || gh release view "$TAG" >/dev/null # the other installer build may have just made it
           fi
           if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
             echo "::error::The $TAG release is already published; not changing its files. The .dmg is on this run's page."

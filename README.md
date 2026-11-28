@@ -242,6 +242,8 @@ npm test              # every test: sync, server, watch lists, MCP server
 
 The Mac installer is built on a GitHub Mac runner by `.github/workflows/mac.yml`, from a release tag. Pushing a `v*` tag starts it, or start it by hand under **Actions → Mac installer → Run workflow** with the tag. The `.dmg` (Apple silicon) is kept on the run's page and attached to that tag's release, as a draft release if there is none yet. The build signs the app with the Developer ID Application certificate, has Apple notarize the app and the `.dmg`, and staples the tickets on. It needs four repository secrets, listed at the top of the signing steps in the workflow file: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID` and `APPLE_PASSWORD`. Without them the build stops and names the missing ones.
 
+The Windows installer is built the same way on a GitHub Windows runner by `.github/workflows/windows.yml`: pushing a `v*` tag starts it, or start it under **Actions → Windows installer → Run workflow** with the tag. The setup `.exe` is attached to the same draft release. It is not code-signed.
+
 The shared board code (`core/`) and the server (`server/`) have their own tests:
 
 ```
