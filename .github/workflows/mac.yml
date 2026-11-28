@@ -5,9 +5,15 @@
 #   - Push a tag such as v1.10.4: the build starts on its own.
 #   - Actions -> Mac installer -> Run workflow, and type an existing tag.
 #
-# The .dmg is kept as a download on the run's page, and it is attached to the
-# GitHub release for that tag. If the tag has no release yet, a draft release
-# is made for it, which stays private until it is published by hand.
+# Two jobs, so the project's own code never runs with write access:
+#   build    checks out the tag, builds the .dmg, and keeps it on the run's
+#            page. Read-only access to the repository.
+#   release  runs none of the project's code. It attaches the .dmg (and its
+#            SHA-256) to the tag's release, making a draft release if there
+#            is none. It only ever adds to a draft: a published release is
+#            left as it is.
+#
+# Actions are pinned to full commit SHAs; the version is in the comment.
 name: Mac installer
 
 on:
@@ -20,24 +26,37 @@ on:
         required: true
 
 permissions:
-  contents: write # to attach the .dmg to the release
+  contents: read
 
 env:
   TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
 
 jobs:
-  mac:
+  build:
     runs-on: macos-latest # an Apple silicon runner
+    permissions:
+      contents: read
+    outputs:
+      dmg: ${{ steps.dmg.outputs.name }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check the tag
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: $TAG (expected vX.Y.Z)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin
       - run: npm ci
 
@@ -68,25 +87,53 @@ jobs:
       - name: Name the .dmg
         id: dmg
         run: |
-          version="${TAG#v}"
-          name="Production-Board-${version}-mac-apple-silicon.dmg"
+          name="Production-Board-${TAG#v}-mac-apple-silicon.dmg"
           mkdir -p out
           cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "out/$name"
+          (cd out && shasum -a 256 "$name" > "$name.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "SHA-256: \`$(cut -d' ' -f1 "out/$name.sha256")\`  $name" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.dmg.outputs.name }}
-          path: out/${{ steps.dmg.outputs.name }}
+          path: out/
           if-no-files-found: error
 
-      - name: Attach to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to attach the .dmg to the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DMG: ${{ needs.build.outputs.dmg }}
+    steps:
+      - name: Check the tag
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --verify-tag \
-              --title "Production Board ${TAG#v}" \
-              --notes "Draft made by the Mac installer build. Add the notes and the Windows installer, then publish."
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: $TAG (expected vX.Y.Z)"
+            exit 1
           fi
-          gh release upload "$TAG" "out/${{ steps.dmg.outputs.name }}" --clobber
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build.outputs.dmg }}
+          path: out
+
+      - name: Attach to the draft release
+        run: |
+          sha="$(cut -d' ' -f1 "out/$DMG.sha256")"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            printf '%s\n\n%s\n' \
+              "Draft made by the Mac installer build. Add the notes and the Windows installer, then publish." \
+              "SHA-256 of $DMG: \`$sha\`" > notes.md
+            gh release create "$TAG" --draft --verify-tag \
+              --title "Production Board ${TAG#v}" --notes-file notes.md
+          fi
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+            echo "::error::The $TAG release is already published; not changing its files. The .dmg is on this run's page."
+            exit 1
+          fi
+          gh release upload "$TAG" "out/$DMG" "out/$DMG.sha256" --clobber
