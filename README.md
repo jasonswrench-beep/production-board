@@ -10,7 +10,7 @@ The app runs fully offline with the assistant switched off.
 
 **Windows:** run the `-windows-setup.exe` from the release. It installs for the current user only (no administrator prompt) and adds a Start menu entry.
 
-**Mac (Apple silicon, macOS 11 or later):** open the `-mac-apple-silicon.dmg` from the release and drag **Production Board** into **Applications**. The Mac build is not yet signed with an Apple developer certificate, so the first time it opens the Mac says it could not verify it. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Production Board, and confirm. After that it opens normally.
+**Mac (Apple silicon, macOS 11 or later):** open the `-mac-apple-silicon.dmg` from the release and drag **Production Board** into **Applications**. The Mac build is signed with an Apple Developer ID and notarized by Apple, so it opens normally. Mac builds from 1.10.4 and earlier were not signed: the first time one of those opens, the Mac says it could not verify it. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Production Board, and confirm.
 
 On first run the app offers to import `production-board-seed.json` from the Downloads folder, to import another board file, or to start with an empty board.
 
@@ -240,7 +240,7 @@ npm run app:dev       # run with live reload
 npm test              # every test: sync, server, watch lists, MCP server
 ```
 
-The Mac installer is built on a GitHub Mac runner by `.github/workflows/mac.yml`, from a release tag. Pushing a `v*` tag starts it, or start it by hand under **Actions → Mac installer → Run workflow** with the tag. The `.dmg` (Apple silicon) is kept on the run's page and attached to that tag's release, as a draft release if there is none yet. Signing and notarization are not set up yet; the workflow file lists the secrets they will need.
+The Mac installer is built on a GitHub Mac runner by `.github/workflows/mac.yml`, from a release tag. Pushing a `v*` tag starts it, or start it by hand under **Actions → Mac installer → Run workflow** with the tag. The `.dmg` (Apple silicon) is kept on the run's page and attached to that tag's release, as a draft release if there is none yet. The build signs the app with the Developer ID Application certificate, has Apple notarize the app and the `.dmg`, and staples the tickets on. It needs four repository secrets, listed at the top of the signing steps in the workflow file: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID` and `APPLE_PASSWORD`. Without them the build stops and names the missing ones.
 
 The shared board code (`core/`) and the server (`server/`) have their own tests:
 

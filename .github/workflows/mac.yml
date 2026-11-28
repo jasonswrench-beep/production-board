@@ -1,4 +1,5 @@
-# Builds the Mac installer (.dmg) for Apple silicon Macs on a GitHub Mac runner.
+# Builds the signed and notarized Mac installer (.dmg) for Apple silicon Macs
+# on a GitHub Mac runner.
 #
 # It always builds a release tag, never a loose commit, so each installer
 # matches a tagged version exactly. Two ways to start it:
@@ -60,28 +61,66 @@ jobs:
           targets: aarch64-apple-darwin
       - run: npm ci
 
-      # Signing and notarization are not set up yet. The app is signed only
-      # "ad hoc" (signingIdentity "-" in tauri.conf.json), which Apple silicon
-      # needs to run it at all, so the Mac asks for approval the first time.
+      # Signing and notarization. The build signs the app with the Developer
+      # ID certificate, has Apple notarize it and staples the ticket on, then
+      # signs the .dmg; the step after it notarizes and staples the .dmg too,
+      # so the download opens on any Mac without the security workaround.
       #
-      # To turn them on later, add these repository secrets (Settings ->
-      # Secrets and variables -> Actions) and uncomment the env block below:
-      #   APPLE_CERTIFICATE           the Developer ID Application certificate, .p12 in base64
-      #   APPLE_CERTIFICATE_PASSWORD  the password chosen when exporting that .p12
-      #   APPLE_SIGNING_IDENTITY      e.g. "Developer ID Application: Name (TEAMID)"
+      # Repository secrets (Settings -> Secrets and variables -> Actions):
+      #   APPLE_CERTIFICATE           the Developer ID Application .p12, in base64
+      #   APPLE_CERTIFICATE_PASSWORD  the password chosen when making that .p12
       #   APPLE_ID                    the Apple account email
       #   APPLE_PASSWORD              an app-specific password for that account
-      #   APPLE_TEAM_ID               the 10-character team ID
-      # The Tauri build signs and notarizes on its own when these are present.
-      - name: Build the .dmg
+      # The signing identity and team ID are not secret (every signed copy of
+      # the app shows them), so they are set right here.
+      - name: Check the signing secrets
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          missing=""
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing. Add them under Settings -> Secrets and variables -> Actions, then run this again."
+            exit 1
+          fi
+
+      - name: Build, sign and notarize the .dmg
         run: npm run tauri build -- --target aarch64-apple-darwin --bundles dmg
-        # env:
-        #   APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-        #   APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        #   APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        #   APPLE_ID: ${{ secrets.APPLE_ID }}
-        #   APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-        #   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: "Developer ID Application: Jason Wrench (5TXPT7BQN2)"
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: "5TXPT7BQN2"
+
+      - name: Notarize and staple the .dmg
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: "5TXPT7BQN2"
+        run: |
+          set -euo pipefail
+          dmg="$(ls src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 2h
+          xcrun stapler staple "$dmg"
+
+      - name: Check the signatures
+        run: |
+          set -euo pipefail
+          app="$(ls -d src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app)"
+          dmg="$(ls src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          codesign --verify --verbose=2 "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 
       # Named like the other release files: Production-Board-<version>-mac-apple-silicon.dmg
       - name: Name the .dmg
