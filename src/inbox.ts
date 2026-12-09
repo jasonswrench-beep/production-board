@@ -84,6 +84,13 @@ async function act(cmd: string, args: Record<string, unknown>) {
   }
 }
 
+/** Take entries off the list without deciding them; none means all of them. */
+async function dismiss(ids: string[], btn: HTMLButtonElement, msg: HTMLElement) {
+  btn.disabled = true; msg.hidden = true;
+  try { await act("dismiss_waiting", { ids }); ids.forEach((id) => { drafts.delete("q:" + id); drafts.delete("a:" + id); modes.delete("a:" + id); }); await hooks.refresh(); }
+  catch (e) { msg.textContent = errText(e); msg.hidden = false; btn.disabled = false; }
+}
+
 /* ---------- one entry ---------- */
 function meta(from: string, cardId: string, cardTitle: string, stamp: string, inCard: boolean, extra?: HTMLElement) {
   const m = el("div", "wmeta");
@@ -112,8 +119,20 @@ function questionEntry(q: QuestionRec, inCard: boolean) {
   li.appendChild(meta(q.from, q.cardId, q.card, q.askedAt, inCard, tag));
   li.appendChild(el("p", "wtext", q.question));
   const key = "q:" + q.id;
-  const box = draftBox(key, "Your answer");
   const msg = el("p", "msg"); msg.hidden = true;
+  // A notice that only needs acknowledging: one click and it's gone.
+  if (q.choices.length === 1 && q.choices[0] === "OK") {
+    const row = el("div", "actions");
+    const ok = el("button", "btn primary small", "OK"); ok.type = "button";
+    ok.addEventListener("click", async () => {
+      ok.disabled = true; msg.hidden = true;
+      try { await act("answer_question", { id: q.id, answer: "OK" }); await hooks.refresh(); }
+      catch (e) { msg.textContent = errText(e); msg.hidden = false; ok.disabled = false; }
+    });
+    row.appendChild(ok); li.appendChild(row); li.appendChild(msg);
+    return li;
+  }
+  const box = draftBox(key, "Your answer");
   if (q.choices.length) {
     const ch = el("div", "wchoices"); ch.setAttribute("role", "group"); ch.setAttribute("aria-label", "Choices");
     q.choices.forEach((c) => {
@@ -130,7 +149,10 @@ function questionEntry(q: QuestionRec, inCard: boolean) {
     try { await act("answer_question", { id: q.id, answer: box.value }); drafts.delete(key); await hooks.refresh(); }
     catch (e) { msg.textContent = errText(e); msg.hidden = false; send.disabled = false; }
   });
-  form.appendChild(send); li.appendChild(form); li.appendChild(msg);
+  const skip = el("button", "btn quiet small", "Dismiss"); skip.type = "button";
+  skip.title = "Take this off the list without answering it";
+  skip.addEventListener("click", () => void dismiss([q.id], skip, msg));
+  form.appendChild(send); form.appendChild(skip); li.appendChild(form); li.appendChild(msg);
   return li;
 }
 
@@ -171,6 +193,7 @@ function approvalEntry(a: ApprovalRec, inCard: boolean) {
       row.appendChild(btn("Cancel", "quiet", () => { modes.delete(key); drafts.delete(key); void hooks.refresh(); }));
     } else if (expired) {
       row.appendChild(btn("Extend 7 days", "", (b) => void run("extend", "", b)));
+      row.appendChild(btn("Dismiss", "quiet", (b) => void dismiss([a.id], b, msg)));
     } else {
       row.appendChild(btn("Approve", "primary", (b) => void run("approve", "", b)));
       row.appendChild(btn("Edit", "", () => { modes.set(key, "edit"); void hooks.refresh(); }));
@@ -215,11 +238,29 @@ function keepFocus(render: () => void) {
   }
 }
 
+let confirmingClear = false;
+function clearAllControl(ids: string[]) {
+  const n = ids.length;
+  const box = $("wait-clear"); box.textContent = "";
+  if (n < 2) { confirmingClear = false; return; }
+  const msg = el("p", "msg"); msg.hidden = true;
+  const b = (label: string, cls: string, f: (x: HTMLButtonElement) => void) => { const x = el("button", "btn small " + cls, label); x.type = "button"; x.addEventListener("click", () => f(x)); return x; };
+  if (!confirmingClear) {
+    box.appendChild(b("Clear all", "quiet", () => { confirmingClear = true; clearAllControl(ids); ($("wait-clear").querySelector("button.danger") as HTMLButtonElement | null)?.focus(); }));
+  } else {
+    box.appendChild(el("span", "", "Clear all " + n + "? Posts waiting for approval are declined, so nothing is sent."));
+    box.appendChild(b("Yes, clear all", "danger", (x) => { confirmingClear = false; void dismiss(ids, x, msg); }));
+    box.appendChild(b("Cancel", "quiet", () => { confirmingClear = false; clearAllControl(ids); }));
+  }
+  box.appendChild(msg);
+}
+
 export function renderWaiting(show: boolean) {
   keepFocus(() => {
     const sec = $("wait"); const items = openEntries();
     sec.hidden = !show || !items.length;
     $("wait-n").textContent = String(items.length);
+    clearAllControl([...questions.filter(isOpenQ).map((q) => q.id), ...approvals.filter(isOpenA).map((a) => a.id)]);
     const ol = $("wait-list"); ol.textContent = "";
     items.forEach((li) => ol.appendChild(li));
   });

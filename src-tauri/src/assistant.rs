@@ -57,6 +57,7 @@ How to work:\n\
 - Social media chores go in the social track, one item per post or chore, linked to the book in the title or kind.\n\
 - Department chair work goes in the chair track. Never write personnel matters or anything identifying a student onto a card; the card says only that the work exists.\n\
 - Keep replies short and plain: a few sentences or a short list. No headings. Refer to items by title.\n\
+- \"Waiting on you\" is the list of questions, notices and posts waiting for the owner. When he asks to clear it, or some of it, use list_waiting and then clear_waiting; he confirms before it happens. Clearing never approves anything: posts are declined and nothing is sent. Never clear anything he didn't ask you to.
 - You can only see and change the board. You cannot open manuscripts or other files.",
         today = crate::today()
     )

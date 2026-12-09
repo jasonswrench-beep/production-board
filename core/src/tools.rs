@@ -239,6 +239,19 @@ pub fn tool_defs(staged: bool) -> Vec<ToolDef> {
     }
     if staged {
         v.push(ToolDef {
+            name: "list_waiting",
+            description: "List what is in \"Waiting on you\" on the owner's board: open questions and notices, and posts or other actions waiting for his approval (expired ones included). Each has an id for clear_waiting.".into(),
+            schema: json!({"type": "object", "properties": {}}),
+        });
+        v.push(ToolDef {
+            name: "clear_waiting",
+            description: "Clear things off \"Waiting on you\" when the owner asks, without answering or approving them: questions are marked dismissed, and approvals are declined so nothing is sent. Give the ids from list_waiting, or all: true for everything listed now. Never approves anything. The owner confirms before it happens.".into(),
+            schema: json!({"type": "object", "properties": {
+                "ids": {"type": "array", "items": {"type": "string"}, "description": "Question ids (q-...) and approval ids (a-...)"},
+                "all": {"type": "boolean", "description": "Everything waiting now"}
+            }}),
+        });
+        v.push(ToolDef {
             name: "remove_item",
             description: "Take an item off the board. The user always confirms removals before they happen.".into(),
             schema: json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
@@ -466,6 +479,26 @@ impl Ctx {
                     .map(|m| json!({"id": m.id, "name": m.name, "tags": m.tags}))
                     .collect();
                 Ok(serde_json::to_string_pretty(&json!({"count": rows.len(), "images": rows})).unwrap())
+            }
+            "list_waiting" if self.staged.is_some() => {
+                let b = self.board()?;
+                let qs: Vec<Value> = b.questions.iter().filter(|q| q.is_open()).map(|q| inbox::question_json(q, &b)).collect();
+                let aps: Vec<Value> = b.approvals.iter().filter(|x| x.status == "open").map(|x| inbox::approval_json(x, &b)).collect();
+                Ok(serde_json::to_string_pretty(&json!({"count": qs.len() + aps.len(), "questions": qs, "approvals": aps})).unwrap())
+            }
+            "clear_waiting" if self.staged.is_some() => {
+                let all = a.get("all").and_then(Value::as_bool).unwrap_or(false);
+                let mut ids = model::str_list(a.get("ids"));
+                let waiting = inbox::waiting_ids(&self.board()?);
+                if all {
+                    ids = waiting;
+                } else if let Some(x) = ids.iter().find(|x| !waiting.contains(x)) {
+                    return Err(format!("\"{x}\" isn't waiting on the owner. Use list_waiting to see what is."));
+                }
+                if ids.is_empty() {
+                    return Err(if all { "Nothing is waiting on the owner.".into() } else { "Give the ids to clear, or all: true.".into() });
+                }
+                self.write(|_| Ok(Op::Dismiss { ids: ids.clone() }))
             }
             "remove_item" if self.staged.is_some() => {
                 let id = self.resolve(&s("id").unwrap_or_default())?;

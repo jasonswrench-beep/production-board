@@ -102,6 +102,12 @@ pub fn decide_approval(store: &Store, id: &str, decision: &str, text: &str, plac
     store.modify(|b| inbox::decide(b, id, decision, text, place))
 }
 
+/// The owner takes things off "Waiting on you" without deciding them: the
+/// ids given, or everything waiting when there are none. Returns how many.
+pub fn dismiss_waiting(store: &Store, ids: &[String], place: &str) -> Result<usize, String> {
+    store.modify(|b| inbox::dismiss_many(b, ids, place))
+}
+
 /// Save an item from the edit dialog. The dialog sends the whole record.
 pub fn save_item(store: &Store, item: &Value, is_new: bool) -> Result<String, String> {
     store.modify(|b| {

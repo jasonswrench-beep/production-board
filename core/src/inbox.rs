@@ -333,6 +333,11 @@ pub fn decide(b: &mut Board, id: &str, decision: &str, text: &str, place: &str) 
             a.expires_at = (now + chrono::Duration::days(APPROVAL_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             return Ok(());
         }
+        // Declining needs no extension: nothing goes out either way.
+        "decline" => {
+            a.status = "declined".into();
+            a.note = clip(text, MAX_TEXT);
+        }
         _ if a.is_expired() => return Err("This approval has expired. Extend it first if you still want it.".into()),
         "edit" => {
             if text.trim().is_empty() {
@@ -342,10 +347,6 @@ pub fn decide(b: &mut Board, id: &str, decision: &str, text: &str, place: &str) 
             return Ok(());
         }
         "approve" => a.status = "approved".into(),
-        "decline" => {
-            a.status = "declined".into();
-            a.note = clip(text, MAX_TEXT);
-        }
         other => return Err(format!("Unknown decision \"{other}\".")),
     }
     a.decided_at = now_stamp();
@@ -360,6 +361,60 @@ pub fn decide(b: &mut Board, id: &str, decision: &str, text: &str, place: &str) 
         c.touched = crate::today();
     }
     Ok(())
+}
+
+/// What a dismissed question is answered with, and a dismissed approval's note.
+pub const DISMISSED: &str = "Dismissed";
+
+/// Everything still waiting on the owner, questions first, by id.
+pub fn waiting_ids(b: &Board) -> Vec<String> {
+    let qs = b.questions.iter().filter(|q| q.is_open()).map(|q| q.id.clone());
+    qs.chain(b.approvals.iter().filter(|a| a.status == "open").map(|a| a.id.clone())).collect()
+}
+
+/// Take one thing off "Waiting on you" without deciding it. A question is
+/// answered DISMISSED (which never starts a run); an approval, expired or not,
+/// is declined, so nothing goes out. The card's log notes it; its status
+/// stays as it was. Returns a line saying what was dismissed.
+pub fn dismiss(b: &mut Board, id: &str, place: &str) -> Result<String, String> {
+    if let Some(q) = b.questions.iter().find(|q| q.id == id) {
+        if !q.is_open() {
+            return Err("That question was already answered.".into());
+        }
+        let line = format!("Dismiss the question from {}: {}", q.from, clip(&q.text, 120));
+        answer(b, id, DISMISSED, place)?;
+        return Ok(line);
+    }
+    let a = b.approvals.iter_mut().find(|a| a.id == id).ok_or("That's no longer waiting on the board.")?;
+    if a.status != "open" {
+        return Err(format!("That approval was already {}.", a.status));
+    }
+    a.status = "declined".into();
+    a.note = DISMISSED.into();
+    a.decided_at = now_stamp();
+    a.decided_where = clean_where(place);
+    let what = [a.action.tool.as_str(), a.action.account.as_str()].iter().filter(|s| !s.trim().is_empty()).cloned().collect::<Vec<_>>().join(", ");
+    let line = format!("Dismiss {}{}", if what.is_empty() { "the proposed action".to_string() } else { what }, if a.action.when.trim().is_empty() { String::new() } else { format!(" ({})", a.action.when.trim()) });
+    let (card, place) = (a.card_id.clone(), if a.decided_where == "web" { "on the web" } else { "on the desktop" });
+    if let Some(c) = b.get_mut(&card) {
+        c.push_log(&crate::today(), &format!("Dismissed {place} without approving, so it wasn't sent: {}", line.trim_start_matches("Dismiss ")));
+    }
+    Ok(line)
+}
+
+/// Dismiss several, or with no ids everything waiting. Returns how many.
+pub fn dismiss_many(b: &mut Board, ids: &[String], place: &str) -> Result<usize, String> {
+    let ids = if ids.is_empty() { waiting_ids(b) } else { ids.to_vec() };
+    let mut n = 0;
+    for id in &ids {
+        if dismiss(b, id, place).is_ok() {
+            n += 1;
+        }
+    }
+    if n == 0 && !ids.is_empty() {
+        return Err("Nothing there was still waiting.".into());
+    }
+    Ok(n)
 }
 
 fn mark_text(a: &Approval) -> String {
@@ -540,12 +595,42 @@ pub fn runner_report(b: &mut Board, id: &str, event: &str, result: &str, externa
         c.push_log(&crate::today(), &log);
         c.touched = crate::today();
     }
-    // A post that didn't go out is something he needs to see.
+    // A post that didn't go out is something he needs to see, but as one
+    // running notice rather than one per post.
     if matches!(event, "failed" | "post_failed") {
-        let text = format!("{log}
-
-Nothing else was sent. If you still want this post, ask the agent for a new draft or post it yourself.");
-        let _ = ask(b, &card, "Agent runner", &text, vec!["OK".into()]);
+        let title = b.get(&card).map(|c| c.title.clone()).unwrap_or_default();
+        note_failed_post(b, &if title.is_empty() { log } else { format!("{title}: {log}") });
     }
     Ok(())
+}
+
+/// Who posts the failed-posts notice, and how it starts.
+pub const RUNNER: &str = "Agent runner";
+const FAILED_HEAD: &str = "Posts that didn't go out:";
+const FAILED_TAIL: &str = "Nothing else was sent. Each card's log has the details. If you still want one of these posts, ask the agent for a new draft or post it yourself.";
+/// Lines kept in the notice; older ones stay in the cards' logs.
+const FAILED_LINES: usize = 30;
+
+/// Add one failed post to the open failed-posts notice, or start one. The
+/// runner is its asker, so it may add to its own notice while it is open.
+fn note_failed_post(b: &mut Board, line: &str) {
+    let line = format!("- {}", clip(line, 400).replace('\n', " "));
+    if let Some(q) = b.questions.iter_mut().find(|q| q.is_open() && q.from == RUNNER && q.text.starts_with(FAILED_HEAD)) {
+        let mut lines: Vec<String> = q.text.lines().filter(|l| l.starts_with("- ")).map(str::to_string).collect();
+        lines.push(line);
+        let skip = lines.len().saturating_sub(FAILED_LINES);
+        let more = q.text.lines().find_map(|l| l.strip_prefix("(and ").and_then(|r| r.split(' ').next()).and_then(|n| n.parse::<usize>().ok())).unwrap_or(0) + skip;
+        q.text = failed_text(&lines[skip..], more);
+        q.asked_at = now_stamp();
+        return;
+    }
+    let _ = ask(b, "", RUNNER, &failed_text(&[line], 0), vec!["OK".into()]);
+}
+
+fn failed_text(lines: &[String], more: usize) -> String {
+    let mut t = format!("{FAILED_HEAD}\n{}", lines.join("\n"));
+    if more > 0 {
+        t.push_str(&format!("\n(and {more} earlier, in their cards' logs)"));
+    }
+    format!("{t}\n\n{FAILED_TAIL}")
 }

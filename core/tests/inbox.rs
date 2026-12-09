@@ -1,7 +1,7 @@
 //! Questions and approvals: asking through the board tools, answering on
 //! either side, and the server settling who decided first.
 
-use board_core::commands::{answer_question, decide_approval};
+use board_core::commands::{answer_question, decide_approval, dismiss_waiting};
 use board_core::sync::{sync_with, Hub};
 use board_core::store::Store;
 use board_core::tools::{Ctx, Scope};
@@ -168,4 +168,62 @@ fn records_survive_the_board_file_and_old_files_still_load() {
     let text = std::fs::read_to_string(pc.board_path()).unwrap();
     assert!(text.contains("\"version\": 2") && text.contains("Still there after saving?"));
     assert_eq!(pc.load().unwrap().questions.len(), 1);
+}
+
+#[test]
+fn waiting_on_you_can_be_dismissed_and_cleared() {
+    let (w, pc) = setup();
+    let q = id_in(&call(&pc, Scope::full(), "ask_owner", json!({"question": "Which title?", "from": "Helper", "choices": ["A", "B"]})).unwrap(), "q-");
+    let live = id_in(&call(&pc, Scope::full(), "request_approval", json!({"id": "prism-statistics", "from": "Social agent", "tool": "schedule a post", "text": "One"})).unwrap(), "a-");
+    let old = id_in(&call(&pc, Scope::full(), "request_approval", json!({"id": "prism-statistics", "from": "Social agent", "tool": "schedule a post", "text": "Two"})).unwrap(), "a-");
+    pc.modify(|b| {
+        b.approvals.iter_mut().find(|a| a.id == old).unwrap().expires_at = "2020-01-01T00:00:00+00:00".into();
+        b.get_mut("prism-statistics").unwrap().status = "Drafting.".into();
+        Ok(())
+    })
+    .unwrap();
+    w.sync(&pc);
+
+    // An expired approval can be declined without extending it first.
+    decide_approval(&pc, &old, "decline", "", "desktop").unwrap();
+    pc.modify(|b| {
+        b.get_mut("prism-statistics").unwrap().status = "Drafting.".into();
+        Ok(())
+    })
+    .unwrap();
+    // Clearing the rest: the question is dismissed, the live post declined.
+    assert_eq!(dismiss_waiting(&pc, &[q.clone(), live.clone()], "desktop").unwrap(), 2);
+    assert!(dismiss_waiting(&pc, &[q.clone()], "desktop").is_err(), "nothing left to dismiss");
+    w.sync(&pc);
+
+    let b = w.server().load().unwrap();
+    assert!(b.questions.iter().all(|x| x.status == "answered" && x.answer == "Dismissed"));
+    assert!(b.approvals.iter().all(|a| a.status == "declined"));
+    assert_eq!(b.get("prism-statistics").unwrap().status, "Drafting.", "dismissing leaves the card's status alone");
+    assert!(board_core::inbox::waiting_ids(&b).is_empty());
+}
+
+#[test]
+fn the_assistant_panel_clears_waiting_only_with_confirmation() {
+    let (_w, pc) = setup();
+    call(&pc, Scope::full(), "ask_owner", json!({"question": "Notice", "from": "Agent runner", "choices": ["OK"]})).unwrap();
+    call(&pc, Scope::full(), "request_approval", json!({"id": "prism-statistics", "from": "Social agent", "tool": "schedule a post", "text": "One"})).unwrap();
+    // Outside the panel, agents can't clear the owner's list.
+    assert!(call(&pc, Scope::full(), "clear_waiting", json!({"all": true})).is_err());
+
+    let mut ctx = Ctx::staged(pc.clone(), None).unwrap();
+    let listed: Value = serde_json::from_str(&ctx.call("list_waiting", &json!({})).unwrap()).unwrap();
+    assert_eq!(listed["count"], 2);
+    assert!(ctx.call("clear_waiting", &json!({"ids": ["q-nope"]})).is_err());
+    ctx.call("clear_waiting", &json!({"all": true})).unwrap();
+    // Staged: nothing has changed on disk yet, and the owner must confirm.
+    assert_eq!(board_core::inbox::waiting_ids(&pc.load().unwrap()).len(), 2);
+    let ops: Vec<board_core::ops::Op> = ctx.staged.as_ref().unwrap().pending.iter().map(|p| p.op.clone()).collect();
+    assert!(board_core::ops::needs_confirmation(&ops));
+    let applied = pc.modify(|b| Ok(board_core::ops::apply_all(b, &ops, "2026-12-09"))).unwrap();
+    assert!(applied.failed.is_empty(), "{:?}", applied.failed);
+    assert!(applied.snapshot.is_empty());
+    let b = pc.load().unwrap();
+    assert!(board_core::inbox::waiting_ids(&b).is_empty());
+    assert!(b.approvals.iter().all(|a| a.status == "declined"), "clearing never approves");
 }

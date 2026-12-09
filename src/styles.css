@@ -265,6 +265,8 @@ pre.snippet { font-family: var(--mono); font-size: 12px; background: var(--bg); 
 .wait { background: var(--surface); border: 1px solid var(--focus); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .whead { display: flex; align-items: center; gap: 10px; }
 .whead h2 { font-family: var(--display); font-size: 20px; font-weight: 700; }
+.wclear { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; font-size: 13.5px; }
+.wclear .msg { margin: 0; flex-basis: 100%; text-align: right; }
 .wcount { font-family: var(--mono); font-size: 12.5px; background: var(--ink); color: var(--bg); border-radius: 999px; padding: 1px 9px; }
 .wlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .wlist > li { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; min-width: 0; }

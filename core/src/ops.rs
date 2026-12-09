@@ -14,6 +14,9 @@ pub enum Op {
     Add { item: Item },
     Log { id: String, text: String, #[serde(default)] date: Option<String>, #[serde(default)] next: Option<String>, #[serde(default)] status: Option<String> },
     Remove { id: String },
+    /// Take questions and approvals off "Waiting on you" without deciding
+    /// them; approvals are declined. Always confirmed; can't be undone.
+    Dismiss { ids: Vec<String> },
 }
 
 /// A change waiting to be applied, with a one-line description for people.
@@ -29,6 +32,7 @@ impl Op {
         match self {
             Op::Update { id, .. } | Op::Move { id, .. } | Op::Log { id, .. } | Op::Remove { id } => id,
             Op::Add { item } => &item.id,
+            Op::Dismiss { .. } => "",
         }
     }
 }
@@ -309,6 +313,21 @@ impl Op {
                 let it = board.remove(id).ok_or_else(|| format!("No item with id {id}."))?;
                 Ok(format!("Remove \"{}\" from the board", it.title))
             }
+            Op::Dismiss { ids } => {
+                if ids.is_empty() {
+                    return Err("Name what to dismiss.".into());
+                }
+                let mut done = vec![];
+                for id in ids {
+                    if let Ok(line) = crate::inbox::dismiss(board, id, "desktop") {
+                        done.push(line);
+                    }
+                }
+                if done.is_empty() {
+                    return Err("None of those were still waiting.".into());
+                }
+                Ok(format!("Clear {} from Waiting on you (can't be undone; posts are declined, nothing is sent)", if done.len() == 1 { done.remove(0) } else { format!("{} things", done.len()) }))
+            }
         }
     }
 }
@@ -341,6 +360,8 @@ pub fn apply_all(board: &mut Board, ops: &[Op], today: &str) -> Applied {
                             snapshot.push((p.id.clone(), None));
                         }
                     }
+                } else if let Op::Dismiss { .. } = op {
+                    // Decisions sync as final, so there is nothing to put back.
                 } else if !snapshot.iter().any(|(i, _)| i == &target) {
                     snapshot.push((target, prev));
                 }
@@ -367,5 +388,5 @@ pub fn needs_confirmation(ops: &[Op]) -> bool {
     let mut ids: Vec<&str> = ops.iter().map(Op::target).collect();
     ids.sort();
     ids.dedup();
-    ops.iter().any(|o| matches!(o, Op::Remove { .. })) || ids.len() > 3
+    ops.iter().any(|o| matches!(o, Op::Remove { .. } | Op::Dismiss { .. })) || ids.len() > 3
 }

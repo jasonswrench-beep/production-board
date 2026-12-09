@@ -3,7 +3,7 @@
 //! records the runner relies on.
 
 use board_core::agents;
-use board_core::commands::{agent_command, decide_approval};
+use board_core::commands::{agent_command, answer_question, decide_approval};
 use board_core::inbox::{self, SCHEDULE_TOOL};
 use board_core::media;
 use board_core::store::Store;
@@ -174,4 +174,41 @@ fn library_items_are_made_only_by_the_server_and_edits_sync() {
     assert_eq!(m.name, "Ice and Embers, front cover");
     assert_eq!(m.tags, vec!["Rowan Vale", "covers"]);
     assert!(b.media.iter().all(|m| m.id != "img-made-at-home"));
+}
+
+#[test]
+fn failed_posts_share_one_notice() {
+    let (w, pc, mut ctx, card) = setup();
+    let ids: Vec<String> = (0..3).map(|i| ask(&mut ctx, &card, json!({"text": format!("Post {i}")})).unwrap()).collect();
+    w.hub.lock().unwrap().reconcile().unwrap();
+    w.sync(&pc);
+    for id in &ids {
+        decide_approval(&pc, id, "approve", "", "desktop").unwrap();
+    }
+    w.sync(&pc);
+    for id in &ids {
+        w.on_server(|b| inbox::runner_report(b, id, "failed", "The account needs reconnecting.", "", "")).unwrap();
+    }
+    let open = |b: &board_core::store::Board| b.questions.iter().filter(|q| q.is_open()).cloned().collect::<Vec<_>>();
+    let b = w.server().load().unwrap();
+    let qs = open(&b);
+    assert_eq!(qs.len(), 1, "one notice, not one per post");
+    assert_eq!(qs[0].text.lines().filter(|l| l.starts_with("- ")).count(), 3);
+    assert_eq!(qs[0].choices, vec!["OK".to_string()]);
+
+    // The desktop sees the grown notice, and once it's acknowledged the next
+    // failure starts a fresh one.
+    w.sync(&pc);
+    assert_eq!(open(&pc.load().unwrap())[0].text, qs[0].text);
+    answer_question(&pc, &qs[0].id, "OK", "desktop").unwrap();
+    w.sync(&pc);
+    let more = ask(&mut ctx, &card, json!({"text": "Post 9"})).unwrap();
+    w.hub.lock().unwrap().reconcile().unwrap();
+    w.sync(&pc);
+    decide_approval(&pc, &more, "approve", "", "desktop").unwrap();
+    w.sync(&pc);
+    w.on_server(|b| inbox::runner_report(b, &more, "failed", "Rate limited.", "", "")).unwrap();
+    let qs = open(&w.server().load().unwrap());
+    assert_eq!(qs.len(), 1);
+    assert_eq!(qs[0].text.lines().filter(|l| l.starts_with("- ")).count(), 1);
 }

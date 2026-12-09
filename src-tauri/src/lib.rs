@@ -78,6 +78,12 @@ async fn answer_question(app: AppHandle, id: String, answer: String) -> Result<(
     .map_err(|e| e.to_string())?
 }
 
+/// The owner clears things off "Waiting on you" without deciding them.
+#[tauri::command]
+fn dismiss_waiting(state: State<AppState>, ids: Vec<String>) -> Result<usize, String> {
+    commands::dismiss_waiting(&state.store, &ids, "desktop")
+}
+
 /// The owner approves, declines, edits or extends a proposed action.
 #[tauri::command]
 fn decide_approval(state: State<AppState>, id: String, decision: String, text: String) -> Result<(), String> {
@@ -632,7 +638,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, load_board, save_item, move_item, delete_item, answer_question, decide_approval, start_empty, find_seed, import_file, export_board, reveal_data,
+            app_info, load_board, save_item, move_item, delete_item, answer_question, decide_approval, dismiss_waiting, start_empty, find_seed, import_file, export_board, reveal_data,
             get_settings, set_settings, set_api_key, clear_api_key, pick_agent, test_agent, agent_status, agent_sign_in, connect_agent,
             assistant_send, assistant_stop, assistant_reset, apply_changes, undo_changes,
             sync_status, sync_now, sync_keep_off, sync_configure, sync_disable, sync_set_web_password, sync_resolve, sync_key, sync_keys,

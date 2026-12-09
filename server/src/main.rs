@@ -647,7 +647,7 @@ fn call(app: &App, cmd: &str, a: &Value, fresh: bool) -> Result<Value, String> {
             commands::delete_item(&app.store, &s("id"))?;
             Value::Null
         }
-        "answer_question" | "decide_approval" | "run_agent" | "set_approval_images" | "update_media" | "remove_media" if !fresh => return Err("reauth".into()),
+        "answer_question" | "decide_approval" | "dismiss_waiting" | "run_agent" | "set_approval_images" | "update_media" | "remove_media" if !fresh => return Err("reauth".into()),
         "run_agent" | "set_approval_images" | "update_media" | "remove_media" => commands::agent_command(&app.store, cmd, a, "web")?,
         c if commands::AGENT_COMMANDS.contains(&c) => return Err("Agent settings are changed in the desktop app.".into()),
         "agent_status" => app.runner_status_json(),
@@ -659,6 +659,7 @@ fn call(app: &App, cmd: &str, a: &Value, fresh: bool) -> Result<Value, String> {
             commands::decide_approval(&app.store, &s("id"), &s("decision"), &s("text"), "web")?;
             Value::Null
         }
+        "dismiss_waiting" => json!(commands::dismiss_waiting(&app.store, &board_core::model::str_list(a.get("ids")), "web")?),
         _ => return Err(format!("The web board doesn't offer \"{cmd}\".")),
     };
     hub.reconcile()?;
