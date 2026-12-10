@@ -1,6 +1,7 @@
 pub mod assistant;
 pub mod settings;
 pub mod syncer;
+mod updates;
 
 pub use board_core::{commands, lists, mcp, model, ops, store, sync, today, today_date, tools};
 
@@ -624,6 +625,7 @@ pub fn run() {
     let store = Store::open_default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             store: store.clone(),
             convo: Mutex::new(Conversation::default()),
@@ -638,6 +640,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_update, updates::install_update,
             app_info, load_board, save_item, move_item, delete_item, answer_question, decide_approval, dismiss_waiting, start_empty, find_seed, import_file, export_board, reveal_data,
             get_settings, set_settings, set_api_key, clear_api_key, pick_agent, test_agent, agent_status, agent_sign_in, connect_agent,
             assistant_send, assistant_stop, assistant_reset, apply_changes, undo_changes,

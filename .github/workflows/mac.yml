@@ -10,9 +10,11 @@
 #   build    checks out the tag, builds the .dmg, and keeps it on the run's
 #            page. Read-only access to the repository.
 #   release  runs none of the project's code. It attaches the .dmg (and its
-#            SHA-256) to the tag's release, making a draft release if there
-#            is none. It only ever adds to a draft: a published release is
-#            left as it is.
+#            SHA-256), the signed update file and latest-darwin-aarch64.json
+#            to the tag's release, making a draft release if there is none.
+#            It only ever adds to a draft: a published release is left as it
+#            is. Once the release is published, installed copies of the app
+#            find the update through that .json file.
 #
 # Actions are pinned to full commit SHAs; the version is in the comment.
 name: Mac installer
@@ -39,6 +41,7 @@ jobs:
       contents: read
     outputs:
       dmg: ${{ steps.dmg.outputs.name }}
+      upd: ${{ steps.dmg.outputs.upd }}
     steps:
       - name: Check the tag
         run: |
@@ -71,6 +74,8 @@ jobs:
       #   APPLE_CERTIFICATE_PASSWORD  the password chosen when making that .p12
       #   APPLE_ID                    the Apple account email
       #   APPLE_PASSWORD              an app-specific password for that account
+      #   TAURI_SIGNING_PRIVATE_KEY           the update signing key (see the README)
+      #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
       # The signing identity and team ID are not secret (every signed copy of
       # the app shows them), so they are set right here.
       - name: Check the signing secrets
@@ -79,9 +84,11 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           missing=""
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD; do
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             if [ -z "${!name}" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
@@ -89,9 +96,13 @@ jobs:
             exit 1
           fi
 
+      # The app bundle is built too: its signed update file (.app.tar.gz and
+      # .sig) is made from the notarized app.
       - name: Build, sign and notarize the .dmg
-        run: npm run tauri build -- --target aarch64-apple-darwin --bundles dmg
+        run: npm run tauri build -- --target aarch64-apple-darwin --bundles app,dmg
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: "Developer ID Application: Jason Wrench (5TXPT7BQN2)"
@@ -110,8 +121,8 @@ jobs:
           xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 2h
           xcrun stapler staple "$dmg"
 
-      # The build removes the loose .app once it is in the .dmg, so the app
-      # is checked inside the mounted .dmg.
+      # The app is checked inside the mounted .dmg, and again inside the
+      # update file, since that is what installed copies will update to.
       - name: Check the signatures
         run: |
           set -euo pipefail
@@ -127,16 +138,29 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose=2 "$app"
+          upd="$RUNNER_TEMP/update-check"
+          mkdir -p "$upd"
+          tar -xzf src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz -C "$upd"
+          app="$(ls -d "$upd"/*.app)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
 
-      # Named like the other release files: Production-Board-<version>-mac-apple-silicon.dmg
+      # Named like the other release files: Production-Board-<version>-mac-apple-silicon.dmg,
+      # and the update file beside it.
       - name: Name the .dmg
         id: dmg
         run: |
+          set -euo pipefail
           name="Production-Board-${TAG#v}-mac-apple-silicon.dmg"
+          upd="Production-Board-${TAG#v}-mac-apple-silicon.app.tar.gz"
           mkdir -p out
           cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "out/$name"
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz "out/$upd"
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig "out/$upd.sig"
           (cd out && shasum -a 256 "$name" > "$name.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "upd=$upd" >> "$GITHUB_OUTPUT"
           echo "SHA-256: \`$(cut -d' ' -f1 "out/$name.sha256")\`  $name" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -154,6 +178,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       DMG: ${{ needs.build.outputs.dmg }}
+      UPD: ${{ needs.build.outputs.upd }}
     steps:
       - name: Check the tag
         run: |
@@ -182,4 +207,10 @@ jobs:
             echo "::error::The $TAG release is already published; not changing its files. The .dmg is on this run's page."
             exit 1
           fi
-          gh release upload "$TAG" "out/$DMG" "out/$DMG.sha256" --clobber
+          # What installed copies on Apple silicon Macs read to find this version.
+          jq -n --arg v "${TAG#v}" --arg sig "$(cat "out/$UPD.sig")" \
+            --arg url "https://github.com/$GH_REPO/releases/download/$TAG/$UPD" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $v, notes: "See the release page for what changed.", pub_date: $date, platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' \
+            > out/latest-darwin-aarch64.json
+          gh release upload "$TAG" "out/$DMG" "out/$DMG.sha256" "out/$UPD" "out/$UPD.sig" out/latest-darwin-aarch64.json --clobber

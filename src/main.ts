@@ -12,6 +12,7 @@ import { setupSettings } from "./settings";
 import { setupSync } from "./sync";
 import { setupAgents, setAgents, type AgentsPayload } from "./agents";
 import { setMedia, type MediaItem } from "./media";
+import { setupUpdates } from "./updates";
 import { setupInbox, setRecords, renderWaiting, renderCardWaiting, waitingCount, type QuestionRec, type ApprovalRec } from "./inbox";
 
 type Stage = [string, string];
@@ -589,6 +590,7 @@ async function boot() {
   setupAssistant(refresh);
   setupSettings(info, refresh, (path) => doImport(path, "s-data-msg"));
   setupSync(info, refresh);
+  setupUpdates();
 }
 
 void boot();

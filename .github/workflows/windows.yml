@@ -9,9 +9,11 @@
 #   build    checks out the tag, builds the installer, and keeps it on the
 #            run's page. Read-only access to the repository.
 #   release  runs none of the project's code. It attaches the installer (and
-#            its SHA-256) to the tag's release, making a draft release if
-#            there is none. It only ever adds to a draft: a published release
-#            is left as it is.
+#            its SHA-256), its update signature and latest-windows-x86_64.json
+#            to the tag's release, making a draft release if there is none.
+#            It only ever adds to a draft: a published release is left as it
+#            is. Once the release is published, installed copies of the app
+#            find the update through that .json file.
 #
 # The installer is not code-signed, so Windows SmartScreen may warn the first
 # time it runs. Actions are pinned to full commit SHAs; the version is in the
@@ -65,8 +67,28 @@ jobs:
           toolchain: stable
       - run: npm ci
 
+      # The installer is also the update file; the build signs it with the
+      # update key (TAURI_SIGNING_PRIVATE_KEY and its _PASSWORD, repository
+      # secrets; see the README).
+      - name: Check the update signing secrets
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing. Add them under Settings -> Secrets and variables -> Actions, then run this again."
+            exit 1
+          fi
+
       - name: Build the installer
         run: npm run tauri build -- --bundles nsis
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       # Named like the other release files: Production-Board-<version>-windows-setup.exe
       - name: Name the installer
@@ -75,6 +97,7 @@ jobs:
           name="Production-Board-${TAG#v}-windows-setup.exe"
           mkdir -p out
           cp src-tauri/target/release/bundle/nsis/*-setup.exe "out/$name"
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe.sig "out/$name.sig"
           (cd out && sha256sum "$name" > "$name.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "SHA-256: \`$(cut -d' ' -f1 "out/$name.sha256")\`  $name" >> "$GITHUB_STEP_SUMMARY"
@@ -122,4 +145,10 @@ jobs:
             echo "::error::The $TAG release is already published; not changing its files. The installer is on this run's page."
             exit 1
           fi
-          gh release upload "$TAG" "out/$EXE" "out/$EXE.sha256" --clobber
+          # What installed copies on Windows read to find this version.
+          jq -n --arg v "${TAG#v}" --arg sig "$(cat "out/$EXE.sig")" \
+            --arg url "https://github.com/$GH_REPO/releases/download/$TAG/$EXE" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $v, notes: "See the release page for what changed.", pub_date: $date, platforms: {"windows-x86_64": {signature: $sig, url: $url}}}' \
+            > out/latest-windows-x86_64.json
+          gh release upload "$TAG" "out/$EXE" "out/$EXE.sha256" "out/$EXE.sig" out/latest-windows-x86_64.json --clobber

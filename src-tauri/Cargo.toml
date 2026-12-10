@@ -23,6 +23,7 @@ chrono = "0.4"
 dirs = "7"
 ureq = { version = "2.12", features = ["json"] }
 keyring = "3"
+tauri-plugin-updater = "2.14"
 
 # Each system keeps secrets in its own credential store.
 [target.'cfg(windows)'.dependencies]

@@ -12,6 +12,8 @@ The app runs fully offline with the assistant switched off.
 
 **Mac (Apple silicon, macOS 11 or later):** open the `-mac-apple-silicon.dmg` from the release and drag **Production Board** into **Applications**. The Mac build is signed with an Apple Developer ID and notarized by Apple, so it opens normally. Mac builds from 1.10.4 and earlier were not signed: the first time one of those opens, the Mac says it could not verify it. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Production Board, and confirm.
 
+**Updating:** from 1.10.7 on, the desktop app checks for a newer release when it opens and every six hours after. When one is out, an **Update to …** button appears in the header; clicking it downloads the new version, checks its signature, installs it and restarts the app. The board file isn't touched. Versions before 1.10.7 can't update themselves, so install 1.10.7 by hand once.
+
 On first run the app offers to import `production-board-seed.json` from the Downloads folder, to import another board file, or to start with an empty board.
 
 ## Where the data lives
@@ -235,7 +237,7 @@ Requires Rust (stable, 1.89 or later), Node.js 20 or later, and the WebView2 run
 
 ```
 npm install
-npm run app:build     # installer in src-tauri/target/release/bundle/nsis/
+npm run app:build     # installer in src-tauri/target/release/bundle/nsis/ (needs the update key; see below)
 npm run app:dev       # run with live reload
 npm test              # every test: sync, server, watch lists, MCP server
 ```
@@ -243,6 +245,22 @@ npm test              # every test: sync, server, watch lists, MCP server
 The Mac installer is built on a GitHub Mac runner by `.github/workflows/mac.yml`, from a release tag. Pushing a `v*` tag starts it, or start it by hand under **Actions → Mac installer → Run workflow** with the tag. The `.dmg` (Apple silicon) is kept on the run's page and attached to that tag's release, as a draft release if there is none yet. The build signs the app with the Developer ID Application certificate, has Apple notarize the app and the `.dmg`, and staples the tickets on. It needs four repository secrets, listed at the top of the signing steps in the workflow file: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID` and `APPLE_PASSWORD`. Without them the build stops and names the missing ones.
 
 The Windows installer is built the same way on a GitHub Windows runner by `.github/workflows/windows.yml`: pushing a `v*` tag starts it, or start it under **Actions → Windows installer → Run workflow** with the tag. The setup `.exe` is attached to the same draft release. It is not code-signed.
+
+### Updates and the update key
+
+Both builds also sign an update file with the project's update key and attach it to the release with a small file the app reads to find it: `latest-windows-x86_64.json` (the update file is the setup `.exe`, with its `.sig`) and `latest-darwin-aarch64.json` (the update file is the notarized app as `.app.tar.gz`, with its `.sig`). The app reads the file from the newest *published* release, so a draft is never offered, and it refuses an update whose signature doesn't match the public key in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+
+The private half of the key lives outside the repository, in `%USERPROFILE%\.tauri\production-board-updater.key`, and in two repository secrets, `TAURI_SIGNING_PRIVATE_KEY` (the key file's contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Without them both builds stop and name the missing ones. Keep a backup of the key file and its password: installed copies only accept updates signed with this key, so a lost key means everyone installs the next version by hand once, from a build with a new public key.
+
+To make the key (once):
+
+```
+node node_modules/@tauri-apps/cli/tauri.js signer generate -w "$env:USERPROFILE\.tauri\production-board-updater.key"
+Get-Content "$env:USERPROFILE\.tauri\production-board-updater.key" -Raw | gh secret set TAURI_SIGNING_PRIVATE_KEY
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+```
+
+Then put the contents of `production-board-updater.key.pub` in `plugins.updater.pubkey`. A local `npm run app:build` needs the same two values as environment variables.
 
 The shared board code (`core/`) and the server (`server/`) have their own tests:
 
