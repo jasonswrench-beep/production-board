@@ -21,7 +21,7 @@ import { runAgent } from "./agent.js";
 import { type Agent, budgetFor, dueSlot, missedNotice, missedSlots, type Run, stamp } from "./plan.js";
 import { type SchedAccount, Scheduler } from "./scheduler.js";
 
-const VERSION = "1.10.6";
+const VERSION = "1.10.7";
 const POLL_MS = 30_000;
 
 interface Secrets {
